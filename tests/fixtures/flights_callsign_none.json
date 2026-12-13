@@ -1,0 +1,20 @@
+{
+  "flight": "B6999",
+  "days": 7,
+  "coverage": {
+    "from": "2026-12-07",
+    "to": "2026-12-13",
+    "missing": []
+  },
+  "usual": [],
+  "total": 0,
+  "flights": [],
+  "tried": [
+    "B6999",
+    "JBU999"
+  ],
+  "msg": "No error",
+  "now": 1797152400000,
+  "ctime": 1797152400000,
+  "ptime": 9
+}

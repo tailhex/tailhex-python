@@ -1,5 +1,29 @@
 {
-  "callsign": "JBU182",
+  "flight": "JBU182",
+  "days": 7,
+  "coverage": {
+    "from": "2026-12-07",
+    "to": "2026-12-13",
+    "missing": [
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-13"
+    ]
+  },
+  "usual": [
+    {
+      "from": "KJFK",
+      "from_iata": "JFK",
+      "to": "KFLL",
+      "to_iata": "FLL",
+      "count": 1,
+      "last_date": "2026-12-12"
+    }
+  ],
+  "total": 1,
   "flights": [
     {
       "hex": "add376",
@@ -11,35 +35,25 @@
         "iata": "JFK",
         "name": "John F Kennedy International Airport",
         "country": "US",
-        "time": 1797113700000,
+        "time": 1797113520000,
         "match": "ground"
       },
-      "to": null,
+      "to": {
+        "airport": "KFLL",
+        "iata": "FLL",
+        "name": "Fort Lauderdale Hollywood International Airport",
+        "country": "US",
+        "time": 1797119880000,
+        "match": "low"
+      },
       "first_seen": 1797113520000,
       "last_seen": 1797119880000,
       "duration_min": 106,
       "date": "2026-12-12"
     }
   ],
-  "usual": [
-    {
-      "from": "JFK",
-      "to": "FLL",
-      "flights": 6
-    }
-  ],
-  "coverage": {
-    "from": "2026-12-12",
-    "to": "2026-12-13",
-    "missing": []
-  },
-  "summary": {
-    "flights": 1,
-    "minutes": 106,
-    "airports": 1
-  },
   "msg": "No error",
   "now": 1797152400000,
   "ctime": 1797152400000,
-  "ptime": 7
+  "ptime": 9
 }

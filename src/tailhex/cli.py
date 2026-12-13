@@ -44,7 +44,8 @@ from .errors import (
     TailhexError,
     TransportError,
 )
-from .models import Aircraft, AircraftList, Flight, FlightList, Limits, TraceDays, Track, TrackPoint, to_datetime
+from .models import (Aircraft, AircraftList, Flight, FlightEnd, FlightList, Limits, TraceDays, Track, TrackPoint,
+                     UsualRoute)
 
 BASE_URL_ENV = "TAILHEX_BASE_URL"
 ACCOUNT_URL = "https://tailhex.com/account/"
@@ -142,13 +143,14 @@ def from_exception(exc: BaseException, key_source: Optional[str] = None) -> CliE
         common: Dict[str, Any] = {"docs": exc.docs_url, "kind": kind, "status": exc.status, "code": exc.code,
                                   "details": {k: v for k, v in exc.body.items() if k not in ("msg", "help", "code")}}
         if isinstance(exc, HistoryDailyCapError):
-            per_day = f"{exc.limit_per_day:,} history requests per UTC day" if exc.limit_per_day else "a daily history cap"
-            scope = f" (counted per {exc.scope})" if exc.scope else ""
-            until = f"until {exc.resets}" if exc.resets else "until the next UTC day"
-            upgrade = f"; the API suggests the {exc.upgrade_to} plan" if exc.upgrade_to else ""
+            per_day = f"the day's {exc.limit_per_day:,} history requests" if exc.limit_per_day else \
+                "the day's history requests"
+            who = {"key": "this key", "ip": "the Free keys of your IP address"}.get(exc.scope or "", "this key")
+            until = f"until {exc.resets}" if exc.resets else "until 00:00 UTC"
+            upgrade = f"; the {exc.upgrade_to} plan has no daily history cap" if exc.upgrade_to else ""
             return CliError(f"daily history cap reached (HTTP 429): {exc.message}", exit_code=EXIT_PLAN,
-                            hint=f"this key has {per_day}{scope}; history requests are refused {until}{upgrade}. "
-                                 f"Plans: {exc.plans_url}", **common)
+                            hint=f"{who} used up {per_day}; history requests are refused {until} (not counted "
+                                 f"against your monthly quota){upgrade}. Plans: {exc.plans_url}", **common)
         if isinstance(exc, HistoryDepthError):
             reach = f"your plan reaches back {exc.max_days} days" if exc.max_days is not None else \
                 "your plan does not reach that far back"
@@ -195,9 +197,12 @@ def from_exception(exc: BaseException, key_source: Optional[str] = None) -> CliE
         if isinstance(exc, ServiceUnavailableError):
             what = {"plan-priority": "deferred by plan priority",
                     "history-unavailable": "history is unavailable right now"}.get(exc.code or "", "the API is busy")
+            if exc.code == "history-unavailable" and exc.retry_after is None:
+                hint = "try again shortly, waiting longer each time (for example 10, 30, then 60 seconds)"
+            else:
+                hint = f"try again in {_seconds(exc.retry_after)} seconds"
             return CliError(f"{what} (HTTP 503): {exc.message}", exit_code=EXIT_RETRY_LATER,
-                            hint=f"try again in {_seconds(exc.retry_after)} seconds; not counted against your quota",
-                            **common)
+                            hint=hint + "; not counted against your monthly quota", **common)
         if isinstance(exc, BadRequestError):
             return CliError(f"the API refused a value (HTTP 400): {exc.message}", exit_code=EXIT_USAGE, **common)
         if isinstance(exc, NotFoundError):
@@ -529,17 +534,15 @@ def _category_cmd(method: str, title: str) -> Callable[[Ctx, argparse.Namespace]
 # --------------------------------------------------------------------------- history
 
 
-def _clock(value: Any) -> str:
-    """A time from the API as HH:MM:SS (UTC); text the client can't read is shown as is."""
-    dt = to_datetime(value)
-    if dt is not None:
-        return dt.strftime("%H:%M:%S")
-    return "" if value is None else str(value)
+def _clock(ms: Optional[int]) -> str:
+    """Milliseconds since the epoch as HH:MM:SS (UTC)."""
+    if ms is None:
+        return ""
+    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%M:%S")
 
 
-def _hhmm(value: Any) -> str:
-    text = _clock(value)
-    return text[:5] if len(text) == 8 and text[2] == ":" else text
+def _hhmm(ms: Optional[int]) -> str:
+    return _clock(ms)[:5]
 
 
 def render_days(days: TraceDays, limit: int) -> str:
@@ -548,14 +551,17 @@ def render_days(days: TraceDays, limit: int) -> str:
         lines = [f"{days.hex}: no day with a track{since}"]
     else:
         lines = [f"{days.hex}: {len(days.dates):,} days with a track, {days.first} to {days.last}{since}"]
-        dates = sorted(days.dates)
-        shown = dates if limit <= 0 else dates[-limit:]
+        shown = days.dates if limit <= 0 else days.dates[-limit:]
         for i in range(0, len(shown), 7):
             lines.append("  ".join(shown[i:i + 7]))
-        if len(shown) < len(dates):
-            lines.append(f"showing the last {len(shown)} of {len(dates):,} days: --limit 0 for all")
-    if days.max_days is not None:
-        lines.append(f"your plan reaches back {days.max_days} days")
+        if len(shown) < len(days.dates):
+            lines.append(f"showing the last {len(shown)} of {len(days.dates):,} days: --limit 0 for all")
+    if days.older_dates:
+        lines.append(f"{days.older_dates:,} older days are beyond your plan's {days.max_days} days: {PLANS_URL}")
+    elif days.max_days is not None:
+        lines.append(f"your plan reads tracks back {days.max_days} days")
+    if days.archive_unavailable:
+        lines.append("older days could not be listed right now: the list may be incomplete, ask again later")
     plan = _plan_line(days.limits)
     if plan:
         lines.append(plan)
@@ -615,6 +621,8 @@ def render_track(track: Track, *, wide: bool, limit: int) -> str:
     ident = " ".join(x for x in (track.hex, track.registration, track.icao_type, track.description) if x)
     if track.year:
         ident += f" ({track.year})"
+    if track.owner:
+        ident += f", owner {track.owner}"
     day = track.date or "?"
     if not track.points:
         lines = [f"{ident} · {day} · no track that day"]
@@ -704,8 +712,8 @@ def track_geojson(track: Track) -> Dict[str, Any]:
     return {"type": "FeatureCollection", "features": features}
 
 
-def _airport_name(a: Any) -> str:
-    return (a.name or "") if a else ""
+def _end_name(e: Optional[FlightEnd]) -> str:
+    return (e.name or "") if e else ""
 
 
 FlightColumn = Tuple[str, Callable[[Flight], str], bool]
@@ -722,56 +730,49 @@ FLIGHT_COLUMNS: Tuple[FlightColumn, ...] = (
 )
 FLIGHT_WIDE: Tuple[FlightColumn, ...] = (
     ("HEX", lambda f: f.hex, False),
-    ("FROM_NAME", lambda f: _airport_name(f.origin), False),
-    ("DEP_UTC", lambda f: _hhmm(f.origin.time) if f.origin else "", False),
+    ("FROM_NAME", lambda f: _end_name(f.origin), False),
     ("FROM_MATCH", lambda f: (f.origin.match or "") if f.origin else "", False),
-    ("TO_NAME", lambda f: _airport_name(f.destination), False),
-    ("ARR_UTC", lambda f: _hhmm(f.destination.time) if f.destination else "", False),
+    ("TO_NAME", lambda f: _end_name(f.destination), False),
     ("TO_MATCH", lambda f: (f.destination.match or "") if f.destination else "", False),
 )
 
 
-def _route(item: Any) -> str:
-    if isinstance(item, Mapping):
-        a, b = item.get("from"), item.get("to")
-        a = a.get("iata") or a.get("airport") if isinstance(a, Mapping) else a
-        b = b.get("iata") or b.get("airport") if isinstance(b, Mapping) else b
-        if a or b:
-            count = next((item.get(k) for k in ("flights", "count", "n") if isinstance(item.get(k), int)), None)
-            return f"{a or '?'}-{b or '?'}" + (f" ({count})" if count is not None else "")
-    return item if isinstance(item, str) else compact_json(item)
+def _route(u: UsualRoute) -> str:
+    last = f", last {u.last_date}" if u.last_date else ""
+    return f"{u.origin_iata or u.origin or '?'}-{u.destination_iata or u.destination or '?'} ({u.count}{last})"
 
 
-def render_flights(result: FlightList, title: str, *, wide: bool, limit: int) -> str:
-    n = len(result.flights)
-    head = f"{n} {'flight' if n == 1 else 'flights'} {title}" if n else f"no flights {title}"
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n:,} {one if n == 1 else many}"
+
+
+def render_flights(result: FlightList, title: str, *, wide: bool, limit: int, narrow: str = "") -> str:
+    n = result.total
+    head = f"{_plural(n, 'flight', 'flights')} {title}" if n else f"no flights {title}"
     cov = result.coverage
-    if cov and (cov.start or cov.end):
+    if cov and cov.start:
         head += f" · covers {cov.start} to {cov.end}" if cov.start != cov.end else f" · covers {cov.start}"
-    summary = result.summary
-    if summary:
-        parts = []
-        for key, one, many in (("flights", "flight", "flights"), ("minutes", "min", "min"),
-                               ("airports", "airport", "airports")):
-            value = summary.get(key)
-            if isinstance(value, list):
-                value = len(value)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                parts.append(f"{value:,} {one if value == 1 else many}")
-        if parts:
-            head += " · " + ", ".join(parts)
+    if result.summary:
+        sm = result.summary
+        head += (f" · {_plural(sm.minutes, 'min', 'min')}, "
+                 f"{_plural(sm.airports, 'airport', 'airports')}")
     lines = [head]
-    shown = result.flights if limit <= 0 else result.flights[:limit]
+    listed = result.flights
+    shown = listed if limit <= 0 else listed[:limit]
     if shown:
         columns = list(FLIGHT_COLUMNS) + (list(FLIGHT_WIDE) if wide else [])
         lines.append(grid(shown, columns, drop_empty=not wide, keep=("DATE", "CALLSIGN")))
-    if len(shown) < n:
-        lines.append(f"showing {len(shown)} of {n}: --limit N for more, --limit 0 for all")
+    if len(shown) < len(listed):
+        lines.append(f"showing {len(shown)} of {len(listed)}: --limit N for more, --limit 0 for all")
+    if result.truncated:
+        lines.append(f"the API lists the newest {len(listed)} of {n:,} flights{narrow}")
     if cov and cov.missing:
         more = f" and {len(cov.missing) - 5} more" if len(cov.missing) > 5 else ""
-        lines.append(f"no data for: {', '.join(cov.missing[:5])}{more}")
+        lines.append(f"no flight list for: {', '.join(cov.missing[:5])}{more}")
+    if result.tried and not n:
+        lines.append("tried: " + ", ".join(result.tried))
     if result.usual:
-        lines.append("usual routes: " + ", ".join(_route(u) for u in result.usual[:10]))
+        lines.append("usual routes: " + ", ".join(_route(u) for u in result.usual))
     plan = _plan_line(result.limits)
     if plan:
         lines.append(plan)
@@ -801,33 +802,44 @@ def cmd_trace(ctx: Ctx, a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _show_flights(ctx: Ctx, a: argparse.Namespace, result: FlightList, title: str) -> int:
-    ctx.emit(compact_json(result.raw) if ctx.json else render_flights(result, title, wide=a.wide, limit=a.limit))
+def _show_flights(ctx: Ctx, a: argparse.Namespace, result: FlightList, title: str, narrow: str = "") -> int:
+    ctx.emit(compact_json(result.raw) if ctx.json else
+             render_flights(result, title, wide=a.wide, limit=a.limit, narrow=narrow))
     return EXIT_OK
 
 
 def cmd_flights_hex(ctx: Ctx, a: argparse.Namespace) -> int:
     result = ctx.client().flights_by_hex(a.value, a.since, a.until)
-    return _show_flights(ctx, a, result, f"for hex {a.value.strip().lower()}")
+    return _show_flights(ctx, a, result, f"for hex {result.hex or a.value.strip().lower()}",
+                         ": narrow --from/--to for the others")
 
 
 def cmd_flights_reg(ctx: Ctx, a: argparse.Namespace) -> int:
     result = ctx.client().flights_by_registration(a.value, a.since, a.until)
-    return _show_flights(ctx, a, result, f"for registration {a.value.strip().upper()}")
+    return _show_flights(ctx, a, result, f"for registration {result.registration or a.value.strip().upper()}",
+                         ": narrow --from/--to for the others")
 
 
 def cmd_flights_callsign(ctx: Ctx, a: argparse.Namespace) -> int:
     result = ctx.client().flights_by_callsign(a.value, a.days)
-    days = f", last {a.days} days" if a.days else ""
-    return _show_flights(ctx, a, result, f"for callsign {a.value.strip().upper()}{days}")
+    asked = "".join(a.value.split()).upper()
+    matched = result.callsign or asked
+    title = f"for callsign {matched}" + (f" (asked {asked})" if matched != asked else "")
+    if result.days:
+        title += f", last {result.days} days"
+    return _show_flights(ctx, a, result, title, ": fewer --days for the others")
 
 
 def cmd_flights_airport(ctx: Ctx, a: argparse.Namespace) -> int:
     result = ctx.client().flights_at_airport(a.code, a.type, a.date)
-    code = a.code.strip().upper()
-    where = f"arriving at {code}" if a.type == "arrivals" else f"departing {code}"
-    on = f" on {a.date}" if a.date else ""
-    return _show_flights(ctx, a, result, where + on)
+    info = result.airport
+    code = (info.iata or info.code) if info else None
+    code = code or "".join(a.code.split()).upper()
+    name = f" ({info.name})" if info and info.name else ""
+    direction = result.direction or a.type or "departures"
+    where = f"arriving at {code}{name}" if direction == "arrivals" else f"departing {code}{name}"
+    day = result.date or a.date
+    return _show_flights(ctx, a, result, where + (f" on {day}" if day else ""))
 
 
 # --------------------------------------------------------------------------- account
@@ -1168,16 +1180,22 @@ def build_parser() -> argparse.ArgumentParser:
         fp.set_defaults(func=func)
         return fp
 
-    fp = add_flights("hex", cmd_flights_hex, "one aircraft's flights by ICAO hex (at most 31 days per request)",
+    fp = add_flights("hex", cmd_flights_hex, "one aircraft's flights by ICAO hex, newest first (at most 31 days)",
                      "tailhex flights hex a33eb5 --from 2026-12-12 --to 2026-12-13")
     fp.add_argument("value", metavar="HEX")
-    fp.add_argument("--from", dest="since", metavar="DATE", help="first day, YYYY-MM-DD (default: the last 7 available)")
-    fp.add_argument("--to", dest="until", metavar="DATE", help="last day, YYYY-MM-DD")
+    fp.add_argument("--from", dest="since", metavar="DATE",
+                    help="first day, YYYY-MM-DD, included; alone: 7 days from there")
+    fp.add_argument("--to", dest="until", metavar="DATE",
+                    help="last day, YYYY-MM-DD, included; alone: the 7 days ending there. "
+                         "Neither: the last 7 days with a flight list; at most 31 days")
     fp = add_flights("reg", cmd_flights_reg, "one aircraft's flights by registration (tail number)",
                      "tailhex flights reg N990JL", aliases=["registration"])
     fp.add_argument("value", metavar="REG")
-    fp.add_argument("--from", dest="since", metavar="DATE", help="first day, YYYY-MM-DD (default: the last 7 available)")
-    fp.add_argument("--to", dest="until", metavar="DATE", help="last day, YYYY-MM-DD")
+    fp.add_argument("--from", dest="since", metavar="DATE",
+                    help="first day, YYYY-MM-DD, included; alone: 7 days from there")
+    fp.add_argument("--to", dest="until", metavar="DATE",
+                    help="last day, YYYY-MM-DD, included; alone: the 7 days ending there. "
+                         "Neither: the last 7 days with a flight list; at most 31 days")
     fp = add_flights("callsign", cmd_flights_callsign, "a callsign's flights over the last days, and its usual routes",
                      "tailhex flights callsign JBU182 --days 14")
     fp.add_argument("value", metavar="CALLSIGN")
@@ -1186,7 +1204,7 @@ def build_parser() -> argparse.ArgumentParser:
                      "tailhex flights airport KJFK --type arrivals --date 2026-12-12")
     fp.add_argument("code", metavar="CODE", help="ICAO (KJFK) or IATA (JFK) code")
     fp.add_argument("--type", choices=DIRECTIONS, help="departures (default) or arrivals")
-    fp.add_argument("--date", metavar="DATE", help="YYYY-MM-DD, UTC (default: yesterday)")
+    fp.add_argument("--date", metavar="DATE", help="YYYY-MM-DD, UTC (default: the last day with a flight list)")
 
     sp = add("login", cmd_login, "save your API key in a file only you can read (input hidden)",
              (json_only, net_opts))

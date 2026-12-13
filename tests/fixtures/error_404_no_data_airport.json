@@ -1,5 +1,5 @@
 {
-  "msg": "unknown airport code",
+  "msg": "unknown airport code, or no flights observed there on that date",
   "code": "no-data",
-  "help": "https://tailhex.com/docs/reference/#history"
+  "help": "https://tailhex.com/docs/errors/#404-no-data"
 }

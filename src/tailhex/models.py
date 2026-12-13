@@ -317,58 +317,30 @@ class AircraftList:
 
 # ------------------------------------------------------------------- history
 #
-# Tracks (``trace/hex/...``) go back to 2024-01-01; flight lists (``flights/...``) exist
-# from 2026-12-12. Field names in ``raw`` are the API's own.
+# Tracks (``trace/hex/...``) go back to 2024-01-01; flight lists (``flights/...``) start on
+# 2026-12-12. Every time in a history answer is milliseconds since the epoch, as ``now``.
 
 
 def _strings(value: Any) -> List[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-def _obj(value: Any) -> JSON:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-#: A time as the API sends it in flight lists: milliseconds since the epoch, or a string.
-TimeValue = Union[int, float, str, None]
-
-
-def _time_value(value: Any) -> TimeValue:
-    if isinstance(value, bool):
-        return None
-    return value if isinstance(value, (int, float, str)) else None
-
-
-def to_datetime(value: TimeValue) -> Optional[datetime]:
-    """A time from the API as an aware UTC ``datetime``: milliseconds (or seconds) since the
-    epoch, or an ISO 8601 string. ``None`` when it can't be read."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        seconds = value / 1000.0 if abs(value) > 1e11 else float(value)
-        return datetime.fromtimestamp(seconds, tz=timezone.utc)
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
-
-
 @dataclass(frozen=True)
 class TraceDays:
-    """``trace/hex/{hex}``: the UTC days with a recorded track for one aircraft."""
+    """``trace/hex/{hex}``: the UTC days with a recorded track for one aircraft, oldest first."""
 
     hex: str
     dates: List[str]
-    """``YYYY-MM-DD``, in the order the API sends them (oldest first)."""
+    """``YYYY-MM-DD``, oldest first, never before ``history_since``."""
     total: int
     max_days: Optional[int]
-    """How many days back the key's plan reaches; ``None`` = no limit."""
+    """How many days back the key's plan reads tracks; ``None`` = back to ``history_since``."""
     history_since: Optional[str]
-    """The first day the history covers, e.g. ``"2024-01-01"``."""
+    """The first day of the history, ``"2024-01-01"``."""
+    older_dates: int
+    """How many older days the plan left out of ``dates`` (0 when it reaches every day)."""
+    archive_unavailable: bool
+    """True when older days could not be listed at that moment: ``dates`` may be incomplete."""
     msg: Optional[str]
     now: Optional[int]
     ctime: Optional[int]
@@ -386,6 +358,8 @@ class TraceDays:
             total=total if total is not None else len(dates),
             max_days=_int(data.get("max_days")),
             history_since=_str(data.get("history_since")),
+            older_dates=_int(data.get("older_dates")) or 0,
+            archive_unavailable=data.get("archive_unavailable") is True,
             msg=_str(data.get("msg")),
             now=_int(data.get("now")),
             ctime=_int(data.get("ctime")),
@@ -396,11 +370,11 @@ class TraceDays:
 
     @property
     def first(self) -> Optional[str]:
-        return min(self.dates) if self.dates else None
+        return self.dates[0] if self.dates else None
 
     @property
     def last(self) -> Optional[str]:
-        return max(self.dates) if self.dates else None
+        return self.dates[-1] if self.dates else None
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.dates)
@@ -411,14 +385,17 @@ class TraceDays:
 
 @dataclass(frozen=True)
 class TrackPoint:
-    """One point of a day's track. Units: feet, knots, degrees, feet per minute."""
+    """One point of a day's track. A field is ``None`` when it was not received at that point.
+
+    Units: feet, knots, degrees, feet per minute.
+    """
 
     time_ms: Optional[int]
     """``now``: milliseconds since the epoch."""
     lat: Optional[float]
     lon: Optional[float]
     altitude: Altitude
-    """``alt_baro``: feet, or ``"ground"``."""
+    """``alt_baro``: feet, or ``"ground"``. Some points carry only ``alt_geom``."""
     ground_speed: Optional[float]
     track: Optional[float]
     source: Optional[str]
@@ -433,8 +410,9 @@ class TrackPoint:
     category: Optional[str]
     emergency: Optional[str]
     stale: bool
+    """No position had been received for a while before this one."""
     new_leg: bool
-    """True on the first point of a new leg."""
+    """A new leg of the flight starts at this point."""
     raw: JSON = field(repr=False, compare=False)
 
     @classmethod
@@ -486,12 +464,15 @@ class Track:
     icao_type: Optional[str]
     description: Optional[str]
     year: Optional[str]
+    owner: Optional[str]
+    """``ownOp``: the FAA registered owner, on the Operator plan only, under the FAA rules."""
     db_flags: int
     date: Optional[str]
     points: List[TrackPoint] = field(repr=False)
     total: int
     msg: Optional[str]
     now: Optional[int]
+    """The time of the last point (milliseconds since the epoch)."""
     ctime: Optional[int]
     ptime: Optional[int]
     limits: Optional[Limits] = field(default=None, compare=False)
@@ -508,6 +489,7 @@ class Track:
             icao_type=_str(data.get("t")),
             description=_str(data.get("desc")),
             year=_str(data.get("year")),
+            owner=_str(data.get("ownOp")),
             db_flags=_int(data.get("dbFlags")) or 0,
             date=_str(data.get("date")),
             points=points,
@@ -547,30 +529,31 @@ class Track:
 
 
 @dataclass(frozen=True)
-class Airport:
-    """The departure or arrival end of a flight, as the API matched it."""
+class FlightEnd:
+    """Where a flight started (``from``) or ended (``to``)."""
 
     airport: Optional[str]
     """ICAO code, e.g. ``KJFK``."""
     iata: Optional[str]
     name: Optional[str]
     country: Optional[str]
-    time: TimeValue
-    """As sent by the API; ``to_datetime()`` reads milliseconds or ISO 8601."""
+    """Two-letter country code."""
+    time_ms: Optional[int]
+    """``time``: milliseconds since the epoch (the flight's first or last time seen)."""
     match: Optional[str]
-    """How the airport was matched: ``ground``, ``low`` or ``approach``."""
+    """How the airport was recognized: ``ground``, ``low`` (low near the field) or ``approach``."""
     raw: JSON = field(repr=False, compare=False)
 
     @classmethod
-    def from_json(cls, data: Any) -> Optional["Airport"]:
+    def from_json(cls, data: Any) -> Optional["FlightEnd"]:
         if not isinstance(data, Mapping):
-            return None
+            return None  # null: that end of the flight was not seen
         return cls(
             airport=_str(data.get("airport")),
             iata=_str(data.get("iata")),
             name=_str(data.get("name")),
             country=_str(data.get("country")),
-            time=_time_value(data.get("time")),
+            time_ms=_int(data.get("time")),
             match=_str(data.get("match")),
             raw=dict(data),
         )
@@ -580,23 +563,31 @@ class Airport:
         """The IATA code when there is one, else the ICAO code."""
         return self.iata or self.airport
 
+    @property
+    def time(self) -> Optional[datetime]:
+        return _ms_to_datetime(self.time_ms)
+
 
 @dataclass(frozen=True)
 class Flight:
-    """One flight of a flight list."""
+    """One observed flight."""
 
     hex: str
     registration: Optional[str]
     icao_type: Optional[str]
     callsign: Optional[str]
-    origin: Optional[Airport]
-    """``from``; ``None`` when no departure airport was matched."""
-    destination: Optional[Airport]
-    """``to``; ``None`` when no arrival airport was matched."""
-    first_seen: TimeValue
-    last_seen: TimeValue
-    duration_min: Optional[float]
+    """``flight``: the callsign flown."""
+    origin: Optional[FlightEnd]
+    """``from``; ``None`` when the start of the flight was not seen."""
+    destination: Optional[FlightEnd]
+    """``to``; ``None`` when the end of the flight was not seen."""
+    first_seen: Optional[int]
+    """Milliseconds since the epoch."""
+    last_seen: Optional[int]
+    """Milliseconds since the epoch."""
+    duration_min: Optional[int]
     date: Optional[str]
+    """The UTC day the flight was first seen."""
     raw: JSON = field(repr=False, compare=False)
 
     @classmethod
@@ -607,14 +598,22 @@ class Flight:
             registration=_str(data.get("r")),
             icao_type=_str(data.get("t")),
             callsign=(flight.strip() or None) if flight else None,
-            origin=Airport.from_json(data.get("from")),
-            destination=Airport.from_json(data.get("to")),
-            first_seen=_time_value(data.get("first_seen")),
-            last_seen=_time_value(data.get("last_seen")),
-            duration_min=_num(data.get("duration_min")),
+            origin=FlightEnd.from_json(data.get("from")),
+            destination=FlightEnd.from_json(data.get("to")),
+            first_seen=_int(data.get("first_seen")),
+            last_seen=_int(data.get("last_seen")),
+            duration_min=_int(data.get("duration_min")),
             date=_str(data.get("date")),
             raw=dict(data),
         )
+
+    @property
+    def first_seen_at(self) -> Optional[datetime]:
+        return _ms_to_datetime(self.first_seen)
+
+    @property
+    def last_seen_at(self) -> Optional[datetime]:
+        return _ms_to_datetime(self.last_seen)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.raw.get(key, default)
@@ -622,7 +621,7 @@ class Flight:
 
 @dataclass(frozen=True)
 class Coverage:
-    """The days a flight list covers, and the days inside it with no data."""
+    """The days a flight list covers, and the days in that window without a flight list."""
 
     start: Optional[str]
     """``from``."""
@@ -638,38 +637,129 @@ class Coverage:
 
 
 @dataclass(frozen=True)
+class Summary:
+    """``summary`` of ``flights/hex`` and ``flights/registration``: totals over the window."""
+
+    flights: int
+    minutes: int
+    airports: int
+    """Distinct airports."""
+
+    @classmethod
+    def from_json(cls, data: Any) -> Optional["Summary"]:
+        if not isinstance(data, Mapping):
+            return None
+        return cls(flights=_int(data.get("flights")) or 0, minutes=_int(data.get("minutes")) or 0,
+                   airports=_int(data.get("airports")) or 0)
+
+
+@dataclass(frozen=True)
+class UsualRoute:
+    """One of a callsign's usual routes (``usual``), most flown first."""
+
+    origin: Optional[str]
+    """``from``: ICAO code."""
+    origin_iata: Optional[str]
+    destination: Optional[str]
+    """``to``: ICAO code."""
+    destination_iata: Optional[str]
+    count: int
+    last_date: Optional[str]
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> "UsualRoute":
+        return cls(origin=_str(data.get("from")), origin_iata=_str(data.get("from_iata")),
+                   destination=_str(data.get("to")), destination_iata=_str(data.get("to_iata")),
+                   count=_int(data.get("count")) or 0, last_date=_str(data.get("last_date")))
+
+
+@dataclass(frozen=True)
+class AirportInfo:
+    """``airport`` of ``flights/airport``."""
+
+    code: Optional[str]
+    """ICAO code."""
+    iata: Optional[str]
+    name: Optional[str]
+    country: Optional[str]
+
+    @classmethod
+    def from_json(cls, data: Any) -> Optional["AirportInfo"]:
+        if not isinstance(data, Mapping):
+            return None
+        return cls(code=_str(data.get("code")), iata=_str(data.get("iata")), name=_str(data.get("name")),
+                   country=_str(data.get("country")))
+
+
+@dataclass(frozen=True)
 class FlightList:
-    """A ``flights/...`` answer: the flights, what they cover and a summary."""
+    """A ``flights/...`` answer.
+
+    Every route has ``flights`` and ``total``. An aircraft's or a callsign's answer lists the
+    newest 500 flights (``total`` counts them all: see ``truncated``); an airport's lists every
+    flight of the day in time order. The other fields depend on the route:
+
+    - ``flights/hex``, ``flights/registration``: ``hex``, ``registration``, ``coverage``, ``summary``;
+    - ``flights/callsign``: ``callsign``, ``days``, ``coverage``, ``usual``, ``tried``;
+    - ``flights/airport``: ``airport``, ``direction``, ``date``.
+    """
 
     flights: List[Flight] = field(repr=False)
+    total: int
+    hex: Optional[str]
+    registration: Optional[str]
+    callsign: Optional[str]
+    """``flight``: the callsign that matched (an airline's IATA flight number is also tried in
+    its ICAO form)."""
+    days: Optional[int]
+    tried: List[str]
+    """The callsign forms tried, when nothing matched."""
+    usual: List[UsualRoute]
+    airport: Optional[AirportInfo]
+    direction: Optional[str]
+    """``type``: ``departures`` or ``arrivals``."""
+    date: Optional[str]
     coverage: Optional[Coverage]
-    summary: JSON
-    """``summary``: ``flights``, ``minutes``, ``airports``, as sent."""
-    usual: List[Any]
-    """``usual``: the usual routes (``flights/callsign`` only), as sent."""
+    summary: Optional[Summary]
     msg: Optional[str]
     now: Optional[int]
+    ctime: Optional[int]
+    ptime: Optional[int]
     limits: Optional[Limits] = field(default=None, compare=False)
     raw: JSON = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any], limits: Optional[Limits] = None) -> "FlightList":
         items = data.get("flights")
-        if not isinstance(items, list):
-            # Not "flights": the first list of flight-shaped objects in the answer.
-            items = next((v for v in data.values() if isinstance(v, list) and v
-                          and all(isinstance(x, Mapping) and "first_seen" in x for x in v)), [])
+        flights = [Flight.from_json(f) for f in items if isinstance(f, Mapping)] if isinstance(items, list) else []
         usual = data.get("usual")
+        total = _int(data.get("total"))
         return cls(
-            flights=[Flight.from_json(f) for f in items if isinstance(f, Mapping)],
+            flights=flights,
+            total=total if total is not None else len(flights),
+            hex=_str(data.get("hex")),
+            registration=_str(data.get("r")),
+            callsign=_str(data.get("flight")),
+            days=_int(data.get("days")),
+            tried=_strings(data.get("tried")),
+            usual=[UsualRoute.from_json(u) for u in usual if isinstance(u, Mapping)] if isinstance(usual, list) else [],
+            airport=AirportInfo.from_json(data.get("airport")),
+            direction=_str(data.get("type")),
+            date=_str(data.get("date")),
             coverage=Coverage.from_json(data.get("coverage")),
-            summary=_obj(data.get("summary")),
-            usual=list(usual) if isinstance(usual, list) else [],
+            summary=Summary.from_json(data.get("summary")),
             msg=_str(data.get("msg")),
             now=_int(data.get("now")),
+            ctime=_int(data.get("ctime")),
+            ptime=_int(data.get("ptime")),
             limits=limits,
             raw=dict(data),
         )
+
+    @property
+    def truncated(self) -> bool:
+        """True when ``total`` counts more flights than the answer lists."""
+        return self.total > len(self.flights)
 
     def __iter__(self) -> Iterator[Flight]:
         return iter(self.flights)

@@ -1,0 +1,18 @@
+{
+  "hex": "a33eb5",
+  "dates": [
+    "2026-12-09",
+    "2026-12-10",
+    "2026-12-12"
+  ],
+  "total": 3,
+  "max_days": 7,
+  "history_since": "2024-01-01",
+  "older_dates": 412,
+  "plans": "https://tailhex.com/api/#plans",
+  "archive_unavailable": true,
+  "msg": "No error",
+  "now": 1797152400000,
+  "ctime": 1797152400000,
+  "ptime": 9
+}

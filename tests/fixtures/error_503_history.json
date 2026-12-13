@@ -1,5 +1,5 @@
 {
-  "msg": "history is unavailable, try again later",
+  "msg": "the flight history is not available yet",
   "code": "history-unavailable",
-  "help": "https://tailhex.com/docs/reference/#history"
+  "help": "https://tailhex.com/docs/errors/#503-history"
 }

@@ -1,15 +1,10 @@
 {
   "hex": "a33eb5",
-  "r": "N308TB",
-  "t": "B38M",
-  "desc": "BOEING 737-8",
-  "year": "2023",
-  "dbFlags": 0,
   "date": "2024-03-03",
   "points": [],
   "total": 0,
   "msg": "No error",
   "now": 1797152400000,
   "ctime": 1797152400000,
-  "ptime": 2
+  "ptime": 9
 }

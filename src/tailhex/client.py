@@ -66,7 +66,11 @@ _SQUAWK = re.compile(r"[0-7]{4}")
 _TYPE = re.compile(r"[A-Z0-9]{2,4}")
 _TEXT = re.compile(r"[A-Z0-9][A-Z0-9-]{0,15}")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-_AIRPORT = re.compile(r"[A-Z0-9]{3,4}")
+_HISTORY_HEX = re.compile(r"[0-9a-f]{6}")
+#: IATA (3 characters) or ICAO (4); a longer code is passed on for the API to decide.
+_AIRPORT = re.compile(r"[A-Z0-9]{3}|[A-Z0-9][A-Z0-9-]{3,9}")
+#: The most days ``from``-``to`` may cover in one flight-list request (both days included).
+MAX_FLIGHT_DAYS = 31
 #: The directions of ``flights_at_airport()``.
 DIRECTIONS = ("departures", "arrivals")
 
@@ -241,12 +245,13 @@ class Client:
 
     # --------------------------------------------------------------- history
     #
-    # Tracks go back to 2024-01-01; flight lists exist from 2026-12-12. On the Free plan,
-    # history requests also count against a daily cap (HistoryDailyCapError, never retried).
+    # Tracks go back to 2024-01-01; flight lists start on 2026-12-12. Only a 200 counts as a
+    # request; on the Free plan, history requests also have a daily cap (HistoryDailyCapError,
+    # never retried).
 
     def trace_days(self, hex_address: str) -> TraceDays:
         """The UTC days with a recorded track for one aircraft (``trace/hex/{hex}``)."""
-        return TraceDays.from_json(*self._object(f"/trace/hex/{_one_hex(hex_address)}"))
+        return TraceDays.from_json(*self._object(f"/trace/hex/{_history_hex(hex_address)}"))
 
     def trace(self, hex_address: str, day: Day) -> Track:
         """One aircraft's track for one UTC day (``trace/hex/{hex}/{YYYY-MM-DD}``).
@@ -254,25 +259,30 @@ class Client:
         A day without a track is an empty ``Track``, not an error. A day before the history
         starts raises ``HistoryStartError``.
         """
-        return Track.from_json(*self._object(f"/trace/hex/{_one_hex(hex_address)}/{_day(day, 'day')}"))
+        return Track.from_json(*self._object(f"/trace/hex/{_history_hex(hex_address)}/{_day(day, 'day')}"))
 
     def flights_by_hex(self, hex_address: str, start: Optional[Day] = None,
                        end: Optional[Day] = None) -> FlightList:
-        """One aircraft's flights (``flights/hex/{hex}?from=&to=``): at most 31 days per request;
-        by default the last 7 days available."""
-        return self._flights(f"/flights/hex/{_one_hex(hex_address)}", {"from": _opt_day(start, "start"),
-                                                                       "to": _opt_day(end, "end")})
+        """One aircraft's flights, newest first (``flights/hex/{hex}?from=&to=``).
+
+        ``start`` and ``end`` are both included, at most 31 days apart. Only ``end``: the 7
+        days ending there; only ``start``: 7 days from there; neither: the last 7 days with a
+        flight list. The answer lists the newest 500 flights (``total`` counts them all).
+        """
+        return self._flights(f"/flights/hex/{_history_hex(hex_address)}", _window(start, end))
 
     def flights_by_registration(self, registration: str, start: Optional[Day] = None,
                                 end: Optional[Day] = None) -> FlightList:
-        """One aircraft's flights by registration, e.g. ``"N990JL"`` (``flights/registration/{reg}``)."""
+        """The same as ``flights_by_hex()``, by registration, e.g. ``"N990JL"``
+        (``flights/registration/{reg}?from=&to=``)."""
         reg = _one(_text_values((registration,), "registration"), "registration")
-        return self._flights(f"/flights/registration/{urllib.parse.quote(reg, safe='')}",
-                             {"from": _opt_day(start, "start"), "to": _opt_day(end, "end")})
+        return self._flights(f"/flights/registration/{urllib.parse.quote(reg, safe='')}", _window(start, end))
 
     def flights_by_callsign(self, callsign: str, days: Optional[int] = None) -> FlightList:
-        """The flights of a callsign over the last ``days`` days (1-14, default 7), with its
-        ``usual`` routes (``flights/callsign/{callsign}?days=``)."""
+        """A callsign's flights over the last ``days`` days (1-14, default 7), newest first, with
+        its ``usual`` routes (``flights/callsign/{callsign}?days=``). An airline's IATA flight
+        number (``"B6182"``) is also tried in its ICAO form; ``callsign`` on the answer is the
+        form that matched, ``tried`` the forms tried when none did."""
         cs = _one(_text_values((callsign,), "callsign"), "callsign")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14):
             raise ValueError(f"days must be a whole number from 1 to 14, not {days!r}")
@@ -281,12 +291,14 @@ class Client:
 
     def flights_at_airport(self, airport: str, direction: Optional[str] = None,
                            day: Optional[Day] = None) -> FlightList:
-        """An airport's departures or arrivals for one UTC day (``flights/airport/{code}?type=&date=``).
+        """One UTC day's departures or arrivals at an airport, in time order
+        (``flights/airport/{code}?type=&date=``).
 
         ``airport`` is an ICAO (``KJFK``) or IATA (``JFK``) code; ``direction`` is
-        ``"departures"`` (the API's default) or ``"arrivals"``; ``day`` defaults to yesterday.
+        ``"departures"`` (the API's default) or ``"arrivals"``; ``day`` defaults to the last day
+        with a flight list. An unknown code, or a day without a flight list, raises ``NoDataError``.
         """
-        code = str(airport).strip().upper()
+        code = "".join(str(airport).split()).upper()
         if not _AIRPORT.fullmatch(code):
             raise ValueError(f"an airport is an ICAO (KJFK) or IATA (JFK) code, not {airport!r}")
         if direction is not None and direction not in DIRECTIONS:
@@ -341,7 +353,7 @@ class Client:
         backoff = self.backoff * (2 ** attempt)
         if isinstance(error, ServiceUnavailableError) and error.code == "history-unavailable" \
                 and error.retry_after is None:
-            return None  # "retry later", with no time: not worth waiting here
+            return None  # sent without a Retry-After: "try again shortly", the caller's call
         if isinstance(error, (RateLimitError, ServiceUnavailableError)):
             delay = error.retry_after if error.retry_after is not None else backoff
         elif isinstance(error, ServerError):
@@ -449,8 +461,24 @@ def _one(values: List[str], what: str) -> str:
     return values[0]
 
 
-def _one_hex(value: str) -> str:
-    return _one(_hex_values((value,)), "ICAO hex address")
+def _history_hex(value: str) -> str:
+    """One ICAO address of 6 hex digits (the history routes take no non-ICAO ``~`` address)."""
+    text = str(value).strip().lower()
+    if not _HISTORY_HEX.fullmatch(text):
+        raise ValueError(f"an ICAO hex address is 6 hex characters, e.g. a33eb5, not {value!r}")
+    return text
+
+
+def _window(start: Optional["Day"], end: Optional["Day"]) -> Dict[str, Optional[str]]:
+    """``from``/``to`` of a flight list, checked as the API checks them (both days included)."""
+    first, last = _opt_day(start, "start"), _opt_day(end, "end")
+    if first and last:
+        span = (date.fromisoformat(last) - date.fromisoformat(first)).days + 1
+        if span < 1:
+            raise ValueError(f"end ({last}) must not be before start ({first})")
+        if span > MAX_FLIGHT_DAYS:
+            raise ValueError(f"at most {MAX_FLIGHT_DAYS} days per request, both days included, not {span}")
+    return {"from": first, "to": last}
 
 
 def _day(value: Day, name: str) -> str:

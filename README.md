@@ -72,10 +72,10 @@ tailhex <command> [arguments] [options]
 | `pia` | `/pia` | aircraft on the FAA PIA program (needs the LADD/PIA add-on) |
 | `trace HEX` | `/trace/hex/{hex}` | the UTC days with a recorded track for one aircraft (tracks go back to January 1, 2024) |
 | `trace HEX DATE` | `/trace/hex/{hex}/{date}` | that day's track: a compact table, or `--csv` / `--geojson` |
-| `flights hex HEX [--from D --to D]` | `/flights/hex/{hex}` | one aircraft's flights, at most 31 days per request (default: the last 7 available) |
+| `flights hex HEX [--from D --to D]` | `/flights/hex/{hex}` | one aircraft's flights, newest first: at most 31 days per request (default: the last 7 days with a flight list) |
 | `flights reg REG [--from D --to D]` | `/flights/registration/{reg}` | the same by registration |
 | `flights callsign CALLSIGN [--days N]` | `/flights/callsign/{callsign}` | a callsign's flights over the last 1 to 14 days (default 7), with its usual routes |
-| `flights airport CODE [--type departures\|arrivals] [--date D]` | `/flights/airport/{code}` | an airport's departures (default) or arrivals for one UTC day (default: yesterday); ICAO or IATA code |
+| `flights airport CODE [--type departures\|arrivals] [--date D]` | `/flights/airport/{code}` | an airport's departures (default) or arrivals for one UTC day (default: the last day with a flight list); ICAO or IATA code |
 | `login` | one request, to check the key | saves your key in a file only you can read |
 | `logout` | none | removes the saved key from this computer |
 | `whoami` | one request | where the key comes from, its plan and limits |
@@ -175,10 +175,14 @@ In `--watch`, a temporary failure (429, 503, 5xx, network) is printed and the ne
 
 Two kinds of history, both under the same key:
 
-- **Tracks**: the positions recorded for one aircraft on one UTC day. They go back to **January 1, 2024**.
-- **Flight lists**: flights with departure and arrival airports, by aircraft, callsign or airport. They start on **December 12, 2026** and are built every night; when no list is available yet, a flight-list route answers 503 (`history-unavailable`, exit code 6).
+- **Tracks**: the positions recorded for one aircraft on one UTC day. They go back to **January 1, 2024**. A day without a track is an empty answer, not an error.
+- **Flight lists**: observed flights (recognized from the tracks, not airline schedules) with the airports where they started and ended, by aircraft, callsign or airport. They start on **December 12, 2026** and grow by one day each night.
 
-On the Free plan, history requests also have a daily cap: 1,000 history requests per UTC day, counted per key and IP address. Over it the answer is 429 `history-daily-cap` (exit code 5); the client does not retry it. A plan that reaches back a limited number of days answers 403 (`tracks-depth`, `flights-depth`) for older dates, with `max_days` in the body; `trace HEX` shows the plan's `max_days` when there is one.
+Dates are UTC days written `YYYY-MM-DD`, never in the future and never before 2024-01-01. Every time in an answer is milliseconds since the epoch.
+
+What counts: only a successful answer (200) counts as a request against the monthly quota; an empty track or an empty flight list is a successful answer. A 400 for an invalid value and a 403 cost nothing. A 404, a 503 and a request for more than 31 days take a slot of the per-minute limit but are not counted in the monthly quota.
+
+On the Free plan, history requests also have a daily cap: 1,000 history requests per UTC day for a key, shared by the Free keys of one IP address. Over it the answer is 429 `history-daily-cap` until 00:00 UTC (exit code 5), which is not counted in the monthly quota; `scope` in the body says which count ran out (`key` or `ip`), `resets` when it starts again, and the `Retry-After` header gives the seconds. The client does not retry it. A plan that reaches back a limited number of days answers 403 (`tracks-depth`, `flights-depth`) for older dates, with `max_days` and `requested_days` in the body; the list of days of `trace HEX` is never refused: it is cut to the plan, and the command says how many older days were left out.
 
 The output below comes from the test fixtures: the values are synthetic, the shapes are real.
 
@@ -200,7 +204,7 @@ showing 5 of 8 points, spread over the day (first, last and leg starts kept): --
 plan free · 1,234 of 200,000 requests used this month
 ```
 
-The track table shows at most `--limit` points (default 50) spread over the day; the first point, the last and the first point of each leg are always among them. `NOTE` marks the start of a new leg, stale positions and declared emergencies. `--wide` adds geometric altitude, indicated airspeed, roll, category and source.
+The track table shows at most `--limit` points (default 50) spread over the day; the first point, the last and the first point of each leg are always among them. A new leg starts at each point the API marks with `new_leg`. `NOTE` marks the start of a new leg, stale positions and declared emergencies. `--wide` adds geometric altitude, indicated airspeed, roll, category and source.
 
 `--csv` writes one row per point, with the API's field names as columns and `time_utc` (ISO 8601) first:
 
@@ -215,37 +219,47 @@ time_utc,now,lat,lon,alt_baro,alt_geom,gs,track,baro_rate,geom_rate,ias,roll,fli
 
 ```console
 $ tailhex flights reg N308TB
-2 flights for registration N308TB · covers 2026-12-12 to 2026-12-13 · 2 flights, 234 min, 3 airports
+2 flights for registration N308TB · covers 2026-12-12 to 2026-12-13 · 234 min, 3 airports
 DATE        CALLSIGN  REG     TYPE  FROM  TO   FIRST_UTC  LAST_UTC  MIN
-2026-12-12  AAL2557   N308TB  B38M  JFK   ORD  13:01      15:14     133
 2026-12-12  AAL1180   N308TB  B38M  ORD   DEN  17:38      19:18     101
-no data for: 2026-12-13
+2026-12-12  AAL2557   N308TB  B38M  JFK   ORD  13:01      15:14     133
+no flight list for: 2026-12-13
 plan free · 1,234 of 200,000 requests used this month
 
-$ tailhex flights callsign JBU182
-1 flight for callsign JBU182 · covers 2026-12-12 to 2026-12-13 · 1 flight, 106 min, 1 airport
-DATE        CALLSIGN  REG     TYPE  FROM  FIRST_UTC  LAST_UTC  MIN
-2026-12-12  JBU182    N990JL  A321  JFK   22:12      23:58     106
-usual routes: JFK-FLL (6)
+$ tailhex flights callsign B6182
+1 flight for callsign JBU182 (asked B6182), last 7 days · covers 2026-12-07 to 2026-12-13
+DATE        CALLSIGN  REG     TYPE  FROM  TO   FIRST_UTC  LAST_UTC  MIN
+2026-12-12  JBU182    N990JL  A321  JFK   FLL  22:12      23:58     106
+no flight list for: 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11 and 1 more
+usual routes: JFK-FLL (1, last 2026-12-12)
+plan free · 1,234 of 200,000 requests used this month
 
 $ tailhex flights airport KJFK --type arrivals --date 2026-12-12
-1 flight arriving at KJFK on 2026-12-12 · covers 2026-12-12 · 1 flight, 65 min, 2 airports
+2 flights arriving at JFK (John F Kennedy International Airport) on 2026-12-12
 DATE        CALLSIGN  REG     TYPE  FROM  TO   FIRST_UTC  LAST_UTC  MIN
 2026-12-12  RPA5798   N223JQ  E75L  PHL   JFK  10:58      12:03      65
+2026-12-12                                JFK  11:40      12:31      51
+plan free · 1,234 of 200,000 requests used this month
 ```
 
-`FROM` and `TO` are the IATA code when there is one, else the ICAO code; empty when no airport was matched. `FIRST_UTC` and `LAST_UTC` are when the aircraft was first and last seen. `--wide` adds the airport names, the departure and arrival times, and how each airport was matched (`ground`, `low` or `approach`). "no data for" lists the days inside the range that have no flight list.
+How the windows work:
+
+- `flights hex` and `flights reg`: `--from` and `--to` are both included, at most 31 days. Only `--to`: the 7 days ending there; only `--from`: 7 days from there; neither: the last 7 days with a flight list. Newest flight first; the API lists the newest 500 and the first line gives the count of them all.
+- `flights callsign`: the last `--days` days (1 to 14, default 7). An airline's IATA flight number (`B6182`) is also tried in its ICAO form (`JBU182`); when nothing matches, the forms tried are listed. `usual routes` are up to 5 routes, most flown first, with how many times and the last day.
+- `flights airport`: one UTC day, every flight of that day in time order.
+
+`FROM` and `TO` are the IATA code when there is one, else the ICAO code; empty when that end of the flight was not seen. `FIRST_UTC` and `LAST_UTC` are when the flight was first and last seen. `--wide` adds the hex, the airport names and how each airport was recognized: `ground` (seen on the ground there), `low` (low near the field) or `approach`. "covers" is the window the answer covers, and "no flight list for" lists the days inside it that have no flight list.
 
 Errors specific to history (the API's `help` link is shown with each):
 
 | Answer | `code` | Exit code | What to do |
 | --- | --- | --- | --- |
 | 400 | `history-start` | 2 | ask for a date from `history_since` (2024-01-01) on |
-| 400 | (none) | 2 | fix the hex, date, `--days` (1 to 14), `--type` or range (at most 31 days) |
-| 403 | `tracks-depth`, `flights-depth` | 5 | a date within `max_days`, or the plan in `upgrade_to` |
-| 404 | `no-data` | 2 | an existing airport code, or a date inside `available` |
-| 429 | `history-daily-cap` | 5 | wait until `resets` (the next UTC day), or a paid plan |
-| 503 | `history-unavailable` | 6 | try again later |
+| 400 | (none) | 2 | fix the hex (6 hex digits), the date (not in the future), `--days` (1 to 14), `--type` or the window (`--to` not before `--from`, at most 31 days) |
+| 403 | `tracks-depth`, `flights-depth` | 5 | a date within `max_days` of today (UTC), or the plan in `upgrade_to` |
+| 404 | `no-data` | 2 | a date between `available.from` and `available.to`, or a known airport code |
+| 429 | `history-daily-cap` | 5 | wait until `resets` (00:00 UTC); paid plans have no daily history cap |
+| 503 | `history-unavailable` | 6 | try again shortly, waiting longer each time (for example 10, 30, then 60 seconds) |
 
 ## Library
 
@@ -268,12 +282,12 @@ client = Client(user_agent="fleet-board/1.0")  # name your app; it goes before t
 | `by_type(*designators)` | `/type/{type},...` | `AircraftList` |
 | `military()` | `/mil` | `AircraftList` |
 | `ladd()`, `pia()` | `/ladd`, `/pia` | `AircraftList` (LADD/PIA add-on, else `AddonRequiredError`) |
-| `trace_days(hex)` | `/trace/hex/{hex}` | `TraceDays`: `dates`, `history_since`, `max_days` |
+| `trace_days(hex)` | `/trace/hex/{hex}` | `TraceDays`: `dates` (oldest first), `history_since`, `max_days`, `older_dates` |
 | `trace(hex, day)` | `/trace/hex/{hex}/{date}` | `Track`: the day's `points` (`TrackPoint`), `legs()`; empty for a day without a track |
-| `flights_by_hex(hex, start=None, end=None)` | `/flights/hex/{hex}?from=&to=` | `FlightList` |
-| `flights_by_registration(reg, start=None, end=None)` | `/flights/registration/{reg}?from=&to=` | `FlightList` |
-| `flights_by_callsign(callsign, days=None)` | `/flights/callsign/{callsign}?days=` | `FlightList` with `usual` routes |
-| `flights_at_airport(code, direction=None, day=None)` | `/flights/airport/{code}?type=&date=` | `FlightList`; `direction` is `"departures"` or `"arrivals"` |
+| `flights_by_hex(hex, start=None, end=None)` | `/flights/hex/{hex}?from=&to=` | `FlightList` with `hex`, `registration`, `coverage`, `summary`; `start` and `end` both included, at most 31 days |
+| `flights_by_registration(reg, start=None, end=None)` | `/flights/registration/{reg}?from=&to=` | the same, by registration |
+| `flights_by_callsign(callsign, days=None)` | `/flights/callsign/{callsign}?days=` | `FlightList` with `callsign`, `days`, `coverage`, `usual`, `tried`; `days` is 1 to 14 |
+| `flights_at_airport(code, direction=None, day=None)` | `/flights/airport/{code}?type=&date=` | `FlightList` with `airport`, `direction`, `date`; `direction` is `"departures"` or `"arrivals"` |
 | `usage()` | `/icao/000000` (matches nothing) | `Limits`: plan and usage, for one request |
 | `get(path)` | any path under the base URL | `Response`: parsed JSON, headers and limits, for routes this version does not wrap |
 
@@ -297,7 +311,6 @@ History results:
 
 ```python
 from datetime import date
-from tailhex import to_datetime
 
 days = client.trace_days("a33eb5")
 track = client.trace("a33eb5", days.last or date(2026, 12, 10))  # a date, a datetime (taken in UTC) or "YYYY-MM-DD"
@@ -306,13 +319,20 @@ for leg in track.legs():
 for p in track:
     print(p.time, p.lat, p.lon, p.altitude, p.ground_speed, p.vertical_rate, p.new_leg, p.stale)
 
-for f in client.flights_by_registration("N308TB", start="2026-12-12", end="2026-12-13"):
-    dep = f.origin.code if f.origin else None
+flights = client.flights_by_registration("N308TB", start="2026-12-12", end="2026-12-13")
+print(flights.total, flights.summary.minutes, flights.summary.airports, flights.coverage.missing)
+for f in flights:  # newest first
+    dep = f.origin.code if f.origin else None       # None: the start of the flight was not seen
     arr = f.destination.code if f.destination else None
-    print(f.date, f.callsign, dep, arr, f.duration_min, to_datetime(f.first_seen))
+    print(f.date, f.callsign, dep, arr, f.duration_min, f.first_seen_at, f.last_seen_at)
+
+for route in client.flights_by_callsign("B6182").usual:
+    print(route.origin, route.destination, route.count, route.last_date)
 ```
 
-`TrackPoint` has `time_ms` (`now`) and `time`, `lat`, `lon`, `altitude` (`alt_baro`: feet or `"ground"`), `ground_speed`, `track`, `source` (`type`), `geom_altitude`, `vertical_rate` (`baro_rate`, else `geom_rate`), `ias`, `roll`, `callsign`, `squawk`, `category`, `emergency`, `stale` and `new_leg` (a new leg starts at that point). `Flight` has `hex`, `registration`, `icao_type`, `callsign`, `origin` and `destination` (`from` and `to`: an `Airport` with `airport`, `iata`, `name`, `country`, `time`, `match` and `code`, or `None`), `first_seen`, `last_seen`, `duration_min` and `date`. `FlightList` has `flights`, `coverage` (`start`, `end`, `missing`), `summary` and `usual`. `tailhex.to_datetime()` reads a time from a flight list (milliseconds since the epoch or ISO 8601) as a UTC `datetime`. Every result keeps the JSON as received in `raw`.
+`TraceDays` has `dates` (oldest first), `first`, `last`, `total`, `history_since`, `max_days` (`None`: back to `history_since`), `older_dates` (days the plan left out) and `archive_unavailable` (the list may be incomplete: ask again later). `Track` has `hex`, `registration`, `icao_type`, `description`, `year`, `owner` (`ownOp`, on the Operator plan), `db_flags`, `date`, `points`, `total`, `now` (the time of the last point) and `legs()`. `TrackPoint` has `time_ms` (`now`) and `time`, `lat`, `lon`, `altitude` (`alt_baro`: feet or `"ground"`), `ground_speed`, `track`, `source` (`type`), `geom_altitude`, `vertical_rate` (`baro_rate`, else `geom_rate`), `ias`, `roll`, `callsign`, `squawk`, `category`, `emergency`, `stale` and `new_leg` (a new leg starts at that point).
+
+`Flight` has `hex`, `registration` (`r`), `icao_type` (`t`), `callsign` (`flight`), `origin` and `destination` (`from` and `to`: a `FlightEnd` with `airport` (ICAO), `iata`, `code`, `name`, `country`, `time_ms`, `time` and `match`, or `None` when that end was not seen), `first_seen` and `last_seen` (milliseconds since the epoch; `first_seen_at` and `last_seen_at` as UTC datetimes), `duration_min` and `date`. `FlightList` has `flights`, `total` and `truncated` (an aircraft's or a callsign's answer lists the newest 500 flights), and by route: `hex`, `registration`, `coverage` (`start`, `end`, `missing`) and `summary` (`flights`, `minutes`, `airports`); `callsign` (the form that matched), `days`, `coverage`, `usual` (`UsualRoute`: `origin`, `origin_iata`, `destination`, `destination_iata`, `count`, `last_date`) and `tried`; `airport` (`AirportInfo`: `code`, `iata`, `name`, `country`), `direction` and `date`. Every result keeps the JSON as received in `raw`.
 
 ### Retries
 
@@ -322,7 +342,7 @@ The client is polite by default:
 - Other 5xx and network errors: it waits 1, 2, 4 seconds (`backoff` doubles; at least `Retry-After` when the answer has one).
 - At most `retries` times (default 3), and never longer than `max_retry_wait` seconds for one wait (default 60): a longer `Retry-After` raises at once.
 - Never on another 4xx (400, 401, 403, 404), never on the monthly quota and never on the daily history cap (whatever its `Retry-After` says): the same request would fail again.
-- 503 `history-unavailable` is retried only when it carries a `Retry-After`.
+- 503 `history-unavailable` comes without a `Retry-After` and is not retried: ask again shortly, waiting longer each time.
 - Never follows a redirect, so the key is never sent to another address.
 
 ```python
@@ -347,8 +367,8 @@ Every exception is a `TailhexError`. Every `ApiError` has `status`, `message` (t
 | `ServerError` | another 5xx, after the retries | |
 | `HistoryStartError` | 400 `history-start`: a date before the history starts (a `BadRequestError`) | `history_since` |
 | `HistoryDepthError` | 403 `tracks-depth` / `flights-depth`: older than the plan reaches | `max_days`, `requested_days`, `upgrade_to`, `plans_url` |
-| `NoDataError` | 404 `no-data`: an unknown airport, or no flight list for that date (a `NotFoundError`) | `available` |
-| `HistoryDailyCapError` | 429 `history-daily-cap`: the Free plan's history requests for the UTC day are used up; never retried | `limit_per_day`, `scope`, `resets`, `retry_after`, `upgrade_to`, `plans_url` |
+| `NoDataError` | 404 `no-data`: no flight list for that date, or an unknown airport (a `NotFoundError`) | `available` (`from`, `to`; for a date) |
+| `HistoryDailyCapError` | 429 `history-daily-cap`: the Free plan's history requests for the UTC day are used up; never retried | `limit_per_day`, `scope` (`"key"` or `"ip"`), `resets`, `resets_at`, `retry_after`, `upgrade_to`, `plans_url` |
 | `TransportError` | no usable answer: network, timeout, TLS, a body that is not JSON | |
 
 `RadiusError`, `AddonRequiredError`, `RateLimitError`, `QuotaExceededError`, `HistoryDepthError` and `HistoryDailyCapError` are also `PlanLimitError`. A 503 `history-unavailable` is a `ServiceUnavailableError` with `code == "history-unavailable"`. Refused requests are not counted and never billed.

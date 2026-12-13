@@ -1,59 +1,6 @@
 {
   "hex": "a33eb5",
-  "flights": [
-    {
-      "hex": "a33eb5",
-      "r": "N308TB",
-      "t": "B38M",
-      "flight": "AAL2557",
-      "from": {
-        "airport": "KJFK",
-        "iata": "JFK",
-        "name": "John F Kennedy International Airport",
-        "country": "US",
-        "time": 1797080640000,
-        "match": "ground"
-      },
-      "to": {
-        "airport": "KORD",
-        "iata": "ORD",
-        "name": "Chicago O'Hare International Airport",
-        "country": "US",
-        "time": 1797088320000,
-        "match": "ground"
-      },
-      "first_seen": 1797080490000,
-      "last_seen": 1797088450000,
-      "duration_min": 133,
-      "date": "2026-12-12"
-    },
-    {
-      "hex": "a33eb5",
-      "r": "N308TB",
-      "t": "B38M",
-      "flight": "AAL1180",
-      "from": {
-        "airport": "KORD",
-        "iata": "ORD",
-        "name": "Chicago O'Hare International Airport",
-        "country": "US",
-        "time": 1797097260000,
-        "match": "ground"
-      },
-      "to": {
-        "airport": "KDEN",
-        "iata": "DEN",
-        "name": "Denver International Airport",
-        "country": "US",
-        "time": 1797103200000,
-        "match": "approach"
-      },
-      "first_seen": 1797097080000,
-      "last_seen": 1797103120000,
-      "duration_min": 101,
-      "date": "2026-12-12"
-    }
-  ],
+  "r": "N308TB",
   "coverage": {
     "from": "2026-12-12",
     "to": "2026-12-13",
@@ -66,6 +13,61 @@
     "minutes": 234,
     "airports": 3
   },
+  "total": 2,
+  "flights": [
+    {
+      "hex": "a33eb5",
+      "r": "N308TB",
+      "t": "B38M",
+      "flight": "AAL1180",
+      "from": {
+        "airport": "KORD",
+        "iata": "ORD",
+        "name": "Chicago O'Hare International Airport",
+        "country": "US",
+        "time": 1797097080000,
+        "match": "ground"
+      },
+      "to": {
+        "airport": "KDEN",
+        "iata": "DEN",
+        "name": "Denver International Airport",
+        "country": "US",
+        "time": 1797103120000,
+        "match": "approach"
+      },
+      "first_seen": 1797097080000,
+      "last_seen": 1797103120000,
+      "duration_min": 101,
+      "date": "2026-12-12"
+    },
+    {
+      "hex": "a33eb5",
+      "r": "N308TB",
+      "t": "B38M",
+      "flight": "AAL2557",
+      "from": {
+        "airport": "KJFK",
+        "iata": "JFK",
+        "name": "John F Kennedy International Airport",
+        "country": "US",
+        "time": 1797080490000,
+        "match": "ground"
+      },
+      "to": {
+        "airport": "KORD",
+        "iata": "ORD",
+        "name": "Chicago O'Hare International Airport",
+        "country": "US",
+        "time": 1797088450000,
+        "match": "ground"
+      },
+      "first_seen": 1797080490000,
+      "last_seen": 1797088450000,
+      "duration_min": 133,
+      "date": "2026-12-12"
+    }
+  ],
   "msg": "No error",
   "now": 1797152400000,
   "ctime": 1797152400000,

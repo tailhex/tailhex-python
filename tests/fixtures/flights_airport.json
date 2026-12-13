@@ -1,7 +1,13 @@
 {
-  "airport": "KJFK",
+  "airport": {
+    "code": "KJFK",
+    "iata": "JFK",
+    "name": "John F Kennedy International Airport",
+    "country": "US"
+  },
   "type": "arrivals",
   "date": "2026-12-12",
+  "total": 2,
   "flights": [
     {
       "hex": "a1ecfd",
@@ -13,7 +19,7 @@
         "iata": "PHL",
         "name": "Philadelphia International Airport",
         "country": "US",
-        "time": "2026-12-12T11:02:00Z",
+        "time": 1797073080000,
         "match": "ground"
       },
       "to": {
@@ -21,27 +27,36 @@
         "iata": "JFK",
         "name": "John F Kennedy International Airport",
         "country": "US",
-        "time": "2026-12-12T12:01:00Z",
+        "time": 1797076980000,
         "match": "low"
       },
-      "first_seen": "2026-12-12T10:58:00Z",
-      "last_seen": "2026-12-12T12:03:00Z",
+      "first_seen": 1797073080000,
+      "last_seen": 1797076980000,
       "duration_min": 65,
+      "date": "2026-12-12"
+    },
+    {
+      "hex": "a0b1c2",
+      "r": null,
+      "t": null,
+      "flight": null,
+      "from": null,
+      "to": {
+        "airport": "KJFK",
+        "iata": "JFK",
+        "name": "John F Kennedy International Airport",
+        "country": "US",
+        "time": 1797078660000,
+        "match": "approach"
+      },
+      "first_seen": 1797075600000,
+      "last_seen": 1797078660000,
+      "duration_min": 51,
       "date": "2026-12-12"
     }
   ],
-  "coverage": {
-    "from": "2026-12-12",
-    "to": "2026-12-12",
-    "missing": []
-  },
-  "summary": {
-    "flights": 1,
-    "minutes": 65,
-    "airports": 2
-  },
   "msg": "No error",
   "now": 1797152400000,
   "ctime": 1797152400000,
-  "ptime": 5
+  "ptime": 9
 }

@@ -1,6 +1,6 @@
 {
-  "msg": "the history starts on 2024-01-01",
+  "msg": "date is before 2024-01-01, the first day of the history",
   "code": "history-start",
   "history_since": "2024-01-01",
-  "help": "https://tailhex.com/docs/reference/#history"
+  "help": "https://tailhex.com/docs/errors/#400-history-start"
 }

@@ -8,14 +8,13 @@ link, or the documented section when the answer carries none.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
 from .models import Limits
 
 ERRORS_URL = "https://tailhex.com/docs/errors/"
 PLANS_URL = "https://tailhex.com/pricing/"
-#: Where the history routes and their errors are documented.
-HISTORY_DOCS_URL = "https://tailhex.com/docs/reference/#history"
 
 
 class TailhexError(Exception):
@@ -199,10 +198,9 @@ class ServiceUnavailableError(ApiError):
     retryable = True
 
     def _section(self) -> Optional[str]:
-        return "503-plan-priority" if self.code == "plan-priority" else "503-busy"
+        return {"plan-priority": "503-plan-priority", "history-unavailable": "503-history"}.get(
+            self.code or "", "503-busy")
 
-    def _fallback_url(self) -> str:
-        return HISTORY_DOCS_URL if self.code == "history-unavailable" else super()._fallback_url()
 
     @property
     def retry_after(self) -> Optional[float]:
@@ -213,10 +211,10 @@ class ServiceUnavailableError(ApiError):
 
 
 class HistoryStartError(BadRequestError):
-    """400 ``history-start``: a date before the first day of the history (``history_since``)."""
+    """400 ``history-start``: a date (``date``, ``from`` or ``to``) before the first day of the
+    history (``history_since``, 2024-01-01)."""
 
-    def _fallback_url(self) -> str:
-        return HISTORY_DOCS_URL
+    section = "400-history-start"
 
     @property
     def history_since(self) -> Optional[str]:
@@ -225,13 +223,12 @@ class HistoryStartError(BadRequestError):
 
 
 class NoDataError(NotFoundError):
-    """404 ``no-data``: an unknown airport code, or no flight list for that date.
+    """404 ``no-data``: no flight list for the date asked, or an unknown airport code.
 
     In the date case ``available`` holds the range that exists: ``{"from": ..., "to": ...}``.
     """
 
-    def _fallback_url(self) -> str:
-        return HISTORY_DOCS_URL
+    section = "404-no-data"
 
     @property
     def available(self) -> Optional[Dict[str, Any]]:
@@ -243,11 +240,10 @@ class HistoryDepthError(PlanLimitError):
     """403 ``tracks-depth`` / ``flights-depth``: older than the key's plan reaches.
 
     ``max_days`` is how far back the plan reaches, ``requested_days`` how far back the
-    request asked, ``upgrade_to`` a plan that reaches it.
+    request asked, ``upgrade_to`` (when present) the cheapest plan that would answer.
     """
 
-    def _fallback_url(self) -> str:
-        return HISTORY_DOCS_URL
+    section = "403-history-depth"
 
     @property
     def max_days(self) -> Optional[int]:
@@ -259,14 +255,14 @@ class HistoryDepthError(PlanLimitError):
 
 
 class HistoryDailyCapError(PlanLimitError):
-    """429 ``history-daily-cap``: the Free plan's history requests per UTC day are used up.
+    """429 ``history-daily-cap``: the Free plan's history requests for the UTC day are used up.
 
-    The cap is counted per key and IP address (``scope`` says how, as sent). Never retried by
-    the client: the same request is refused until ``resets``, whatever ``Retry-After`` says.
+    ``scope`` says which count ran out: ``"key"`` (this key) or ``"ip"`` (the Free keys of
+    the client's IP address). ``resets`` is the next 00:00 UTC (``"YYYY-MM-DDTHH:MM:SSZ"``,
+    also ``resets_at``); ``retry_after`` the seconds until then. Never retried by the client.
     """
 
-    def _fallback_url(self) -> str:
-        return HISTORY_DOCS_URL
+    section = "429-history-daily-cap"
 
     @property
     def limit_per_day(self) -> Optional[int]:
@@ -281,6 +277,16 @@ class HistoryDailyCapError(PlanLimitError):
     def resets(self) -> Optional[str]:
         value = self.body.get("resets")
         return value if isinstance(value, str) else None
+
+    @property
+    def resets_at(self) -> Optional[datetime]:
+        """``resets`` as an aware UTC ``datetime``."""
+        if not self.resets:
+            return None
+        try:
+            return datetime.strptime(self.resets, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
 
     @property
     def retry_after(self) -> Optional[float]:
@@ -375,7 +381,7 @@ def error_from_response(status: int, headers: Mapping[str, str], raw: bytes,
         return NotFoundError(message, **kwargs)
     if status == 429:
         # Before the monthly quota: the daily cap's body also has "resets".
-        if code == "history-daily-cap" or "limit_per_day" in body:
+        if code == "history-daily-cap":
             return HistoryDailyCapError(message, **kwargs)
         if is_monthly_quota(body):
             return QuotaExceededError(message, **kwargs)

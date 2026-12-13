@@ -1,10 +1,10 @@
 {
-  "msg": "daily history limit reached",
+  "msg": "daily limit of 1,000 history requests reached for this API key on the Free plan, until 00:00 UTC",
   "code": "history-daily-cap",
   "limit_per_day": 1000,
-  "scope": "ip",
+  "scope": "key",
   "resets": "2026-12-14T00:00:00Z",
   "plans": "https://tailhex.com/api/#plans",
   "upgrade_to": "solo",
-  "help": "https://tailhex.com/docs/reference/#history"
+  "help": "https://tailhex.com/docs/errors/#429-history-daily-cap"
 }

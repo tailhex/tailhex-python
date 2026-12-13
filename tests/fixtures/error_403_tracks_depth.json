@@ -1,9 +1,9 @@
 {
-  "msg": "older than your plan reaches",
+  "msg": "tracks older than 30 days are not in the Solo plan",
   "code": "tracks-depth",
   "max_days": 30,
   "requested_days": 400,
   "plans": "https://tailhex.com/api/#plans",
   "upgrade_to": "crew",
-  "help": "https://tailhex.com/docs/reference/#history"
+  "help": "https://tailhex.com/docs/errors/#403-history-depth"
 }

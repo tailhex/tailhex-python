@@ -17,8 +17,8 @@ from tailhex import (
     PlanLimitError,
     ServiceUnavailableError,
     Track,
-    to_datetime,
 )
+from tailhex import errors as tailhex_errors
 from tailhex import cli
 
 from conftest import FakeApi, fixture, reply
@@ -85,64 +85,106 @@ def test_flights_by_hex_with_range(api: FakeApi) -> None:
     api.add("/flights/hex/a33eb5?from=2026-12-12&to=2026-12-13", reply(name="flights_hex"))
     client, _ = make(api)
     result = client.flights_by_hex("a33eb5", "2026-12-12", date(2026, 12, 13))
-    assert len(result) == 2
-    f = result[0]
-    assert (f.hex, f.registration, f.icao_type, f.callsign, f.duration_min, f.date) == \
-        ("a33eb5", "N308TB", "B38M", "AAL2557", 133, "2026-12-12")
-    assert f.origin is not None and f.origin.code == "JFK" and f.origin.airport == "KJFK" and f.origin.match == "ground"
-    assert f.destination is not None and f.destination.name == "Chicago O'Hare International Airport"
-    assert to_datetime(f.first_seen) == datetime(2026, 12, 12, 13, 1, 30, tzinfo=timezone.utc)
-    assert result[1].destination is not None and result[1].destination.match == "approach"
+    assert (result.hex, result.registration, result.total, len(result), result.truncated) == \
+        ("a33eb5", "N308TB", 2, 2, False)
+    newest, older = result[0], result[1]  # newest first
+    assert (newest.hex, newest.registration, newest.icao_type, newest.callsign, newest.duration_min, newest.date) == \
+        ("a33eb5", "N308TB", "B38M", "AAL1180", 101, "2026-12-12")
+    assert newest.origin is not None and (newest.origin.airport, newest.origin.iata, newest.origin.code,
+                                          newest.origin.country, newest.origin.match) == ("KORD", "ORD", "ORD", "US", "ground")
+    assert newest.destination is not None and newest.destination.match == "approach"
+    assert newest.destination.name == "Denver International Airport"
+    assert older.first_seen_at == datetime(2026, 12, 12, 13, 1, 30, tzinfo=timezone.utc)
+    assert older.last_seen_at == datetime(2026, 12, 12, 15, 14, 10, tzinfo=timezone.utc)
+    assert older.origin is not None and older.origin.time_ms == older.first_seen and older.origin.time == older.first_seen_at
+    assert older.destination is not None and older.destination.time_ms == older.last_seen
     assert result.coverage is not None and result.coverage.missing == ["2026-12-13"]
     assert (result.coverage.start, result.coverage.end) == ("2026-12-12", "2026-12-13")
-    assert result.summary == {"flights": 2, "minutes": 234, "airports": 3}
+    assert result.summary is not None and (result.summary.flights, result.summary.minutes, result.summary.airports) == \
+        (2, 234, 3)
+    assert result.usual == [] and result.airport is None and result.callsign is None
 
 
 def test_flights_default_range_sends_no_query(api: FakeApi) -> None:
     api.add("/flights/hex/a33eb5", reply(name="flights_hex"))
-    api.add("/flights/registration/N990JL", reply(name="flights_callsign"))
+    api.add("/flights/registration/N308TB", reply(name="flights_hex"))
+    api.add("/flights/registration/N308TB?to=2026-12-13", reply(name="flights_hex"))
     client, _ = make(api)
     client.flights_by_hex("a33eb5")
-    client.flights_by_registration("n990jl")
-    assert api.paths == ["/flights/hex/a33eb5", "/flights/registration/N990JL"]
+    client.flights_by_registration("n308tb")
+    client.flights_by_registration("N308TB", end="2026-12-13")
+    assert api.paths == ["/flights/hex/a33eb5", "/flights/registration/N308TB", "/flights/registration/N308TB?to=2026-12-13"]
+
+
+def test_flights_window_is_31_days_both_included(api: FakeApi) -> None:
+    api.add("/flights/hex/a33eb5?from=2026-11-13&to=2026-12-13", reply(name="flights_hex"))
+    client, _ = make(api)
+    client.flights_by_hex("a33eb5", "2026-11-13", "2026-12-13")  # 31 days
+    with pytest.raises(ValueError, match="at most 31 days"):
+        client.flights_by_hex("a33eb5", "2026-11-12", "2026-12-13")  # 32
+    with pytest.raises(ValueError, match="must not be before"):
+        client.flights_by_registration("N308TB", "2026-12-13", "2026-12-12")
+    assert len(api.requests) == 1
+
+
+def test_a_truncated_flight_list() -> None:
+    from tailhex import FlightList
+    body = dict(fixture("flights_hex"))
+    body["total"] = 812
+    result = FlightList.from_json(body)
+    assert result.truncated and len(result) == 2 and result.total == 812
 
 
 def test_flights_by_callsign_and_usual_routes(api: FakeApi) -> None:
-    api.add("/flights/callsign/JBU182?days=14", reply(name="flights_callsign"))
+    api.add("/flights/callsign/JBU182?days=7", reply(name="flights_callsign"))
     client, _ = make(api)
-    result = client.flights_by_callsign("jbu182", days=14)
-    assert result[0].destination is None and result.usual == [{"from": "JFK", "to": "FLL", "flights": 6}]
+    result = client.flights_by_callsign("jbu182", days=7)
+    assert (result.callsign, result.days, result.total, result.tried) == ("JBU182", 7, 1, [])
+    assert result.summary is None and result.coverage is not None and len(result.coverage.missing) == 6
+    route = result.usual[0]
+    assert (route.origin, route.origin_iata, route.destination, route.destination_iata, route.count, route.last_date) == \
+        ("KJFK", "JFK", "KFLL", "FLL", 1, "2026-12-12")
+    assert result[0].destination is not None and result[0].destination.match == "low"
+
+
+def test_flights_by_callsign_nothing_matched(api: FakeApi) -> None:
+    api.add("/flights/callsign/B6999", reply(name="flights_callsign_none"))
+    client, _ = make(api)
+    result = client.flights_by_callsign("B6999")
+    assert len(result) == 0 and result.total == 0 and result.tried == ["B6999", "JBU999"] and result.usual == []
 
 
 def test_flights_at_airport(api: FakeApi) -> None:
     api.add("/flights/airport/KJFK?type=arrivals&date=2026-12-12", reply(name="flights_airport"))
     api.add("/flights/airport/JFK", reply(name="flights_airport"))
+    api.add("/flights/airport/US-0001", reply(name="flights_airport"))
     client, _ = make(api)
     result = client.flights_at_airport("kjfk", "arrivals", "2026-12-12")
-    f = result[0]
-    assert to_datetime(f.last_seen) == datetime(2026, 12, 12, 12, 3, tzinfo=timezone.utc)
-    assert f.destination is not None and f.destination.match == "low"
+    assert result.airport is not None and (result.airport.code, result.airport.iata, result.airport.country) == \
+        ("KJFK", "JFK", "US")
+    assert (result.direction, result.date, result.total) == ("arrivals", "2026-12-12", 2)
+    assert result.coverage is None and result.summary is None
+    assert [f.last_seen for f in result] == sorted(f.last_seen or 0 for f in result)  # time order
+    unseen = result[1]
+    assert unseen.origin is None and unseen.registration is None and unseen.callsign is None
     client.flights_at_airport("JFK")
-    assert api.paths[-1] == "/flights/airport/JFK"
-
-
-def test_flight_list_under_another_key_is_still_read() -> None:
-    body = dict(fixture("flights_hex"))
-    body["results"] = body.pop("flights")
-    from tailhex import FlightList
-    assert len(FlightList.from_json(body)) == 2
+    client.flights_at_airport("us-0001")  # a longer code is passed on
+    assert api.paths[-2:] == ["/flights/airport/JFK", "/flights/airport/US-0001"]
 
 
 @pytest.mark.parametrize("call, message", [
     (lambda c: c.trace_days("a33eb"), "6 hex characters"),
-    (lambda c: c.trace_days("a33eb5,add376"), "one ICAO hex address"),
+    (lambda c: c.trace_days("a33eb5,add376"), "6 hex characters"),
+    (lambda c: c.trace_days("~2a0b3c"), "6 hex characters"),
+    (lambda c: c.flights_by_hex("~2a0b3c"), "6 hex characters"),
     (lambda c: c.trace("a33eb5", "2026-13-01"), "not a real date"),
     (lambda c: c.trace("a33eb5", "12/10/2026"), "YYYY-MM-DD"),
     (lambda c: c.flights_by_hex("a33eb5", "2026-12-1"), "YYYY-MM-DD"),
     (lambda c: c.flights_by_callsign("JBU182", days=15), "1 to 14"),
     (lambda c: c.flights_by_callsign("JBU182", days=0), "1 to 14"),
     (lambda c: c.flights_by_callsign("JBU182,AAL2557"), "one callsign"),
-    (lambda c: c.flights_at_airport("KJFKX"), "ICAO"),
+    (lambda c: c.flights_at_airport("KJ"), "ICAO"),
+    (lambda c: c.flights_at_airport("K/JFK"), "ICAO"),
     (lambda c: c.flights_at_airport("KJFK", "landings"), "departures"),
 ])
 def test_history_values_are_checked_before_any_request(api: FakeApi, call: Any, message: str) -> None:
@@ -182,8 +224,29 @@ def test_daily_cap_is_never_retried_even_with_retry_after(api: FakeApi) -> None:
     e = info.value
     assert waits == [] and len(api.requests) == 1
     assert (e.limit_per_day, e.scope, e.resets, e.upgrade_to, e.retry_after) == \
-        (1000, "ip", "2026-12-14T00:00:00Z", "solo", 3.0)
-    assert e.docs_url == "https://tailhex.com/docs/reference/#history" and not e.retryable
+        (1000, "key", "2026-12-14T00:00:00Z", "solo", 3.0)
+    assert e.resets_at == datetime(2026, 12, 14, tzinfo=timezone.utc)
+    assert e.docs_url == "https://tailhex.com/docs/errors/#429-history-daily-cap" and not e.retryable
+    assert e.limits is not None  # the plan headers come with it
+
+
+def test_history_error_docs_fall_back_to_their_sections(api: FakeApi) -> None:
+    for path, status, body, section in (
+            ("/trace/hex/a33eb5/2023-12-31", 400, {"msg": "x", "code": "history-start"}, "#400-history-start"),
+            ("/trace/hex/a33eb5/2024-01-02", 403, {"msg": "x", "code": "tracks-depth"}, "#403-history-depth"),
+            ("/flights/airport/ZZZ", 404, {"msg": "x", "code": "no-data"}, "#404-no-data"),
+            ("/trace/hex/a33eb5", 429, {"msg": "x", "code": "history-daily-cap"}, "#429-history-daily-cap"),
+            ("/flights/hex/a33eb5", 503, {"msg": "x", "code": "history-unavailable"}, "#503-history")):
+        api.add(path, reply(status, body))
+    client, _ = make(api, retries=0)
+    calls = [lambda: client.trace("a33eb5", "2023-12-31"), lambda: client.trace("a33eb5", "2024-01-02"),
+             lambda: client.flights_at_airport("ZZZ"), lambda: client.trace_days("a33eb5"),
+             lambda: client.flights_by_hex("a33eb5")]
+    sections = ["#400-history-start", "#403-history-depth", "#404-no-data", "#429-history-daily-cap", "#503-history"]
+    for call, section in zip(calls, sections):
+        with pytest.raises(tailhex_errors.ApiError) as info:
+            call()
+        assert info.value.docs_url == "https://tailhex.com/docs/errors/" + section
 
 
 def test_history_unavailable_without_retry_after_is_not_retried(api: FakeApi) -> None:
@@ -192,7 +255,7 @@ def test_history_unavailable_without_retry_after_is_not_retried(api: FakeApi) ->
     with pytest.raises(ServiceUnavailableError) as info:
         client.flights_by_hex("a33eb5")
     assert waits == [] and info.value.code == "history-unavailable"
-    assert info.value.docs_url == "https://tailhex.com/docs/reference/#history"
+    assert info.value.docs_url == "https://tailhex.com/docs/errors/#503-history"
 
 
 def test_history_unavailable_with_retry_after_is_retried(api: FakeApi) -> None:
@@ -202,13 +265,20 @@ def test_history_unavailable_with_retry_after_is_retried(api: FakeApi) -> None:
     assert len(client.flights_by_hex("a33eb5")) == 2 and waits == [5.0]
 
 
-def test_to_datetime() -> None:
-    utc = timezone.utc
-    assert to_datetime(1797117744001) == datetime.fromtimestamp(1797117744.001, tz=utc)
-    assert to_datetime(1797117744) == datetime.fromtimestamp(1797117744, tz=utc)
-    assert to_datetime("2026-12-12T10:58:00Z") == datetime(2026, 12, 12, 10, 58, tzinfo=utc)
-    assert to_datetime("2026-12-12T05:58:00-05:00") == datetime(2026, 12, 12, 10, 58, tzinfo=utc)
-    assert to_datetime("soon") is None and to_datetime(None) is None
+def test_trace_days_cut_to_the_plan() -> None:
+    from tailhex import TraceDays
+    days = TraceDays.from_json(fixture("trace_days_cut"))
+    assert (days.max_days, days.older_dates, days.archive_unavailable, days.first, days.last) == \
+        (7, 412, True, "2026-12-09", "2026-12-12")
+    full = TraceDays.from_json(fixture("trace_days"))
+    assert (full.older_dates, full.archive_unavailable) == (0, False)
+
+
+def test_track_owner_and_now() -> None:
+    track = Track.from_json(fixture("trace_day"))
+    assert track.owner is None and track.now == track[-1].time_ms
+    operator = Track.from_json({**fixture("trace_day"), "ownOp": "EXAMPLE AIRLINES INC"})  # the Operator plan
+    assert operator.owner == "EXAMPLE AIRLINES INC"
 
 
 # ---------------------------------------------------------------------- CLI
@@ -319,40 +389,79 @@ def test_cli_flights_hex(api: FakeApi) -> None:
     code, out, err, _ = run(api, "flights", "hex", "a33eb5", "--from", "2026-12-12", "--to", "2026-12-13")
     assert code == 0 and err == ""
     lines = out.splitlines()
-    assert lines[0] == ("2 flights for hex a33eb5 · covers 2026-12-12 to 2026-12-13 · "
-                        "2 flights, 234 min, 3 airports")
+    assert lines[0] == "2 flights for hex a33eb5 · covers 2026-12-12 to 2026-12-13 · 234 min, 3 airports"
     assert lines[1].split() == ["DATE", "CALLSIGN", "REG", "TYPE", "FROM", "TO", "FIRST_UTC", "LAST_UTC", "MIN"]
-    assert lines[2].split() == ["2026-12-12", "AAL2557", "N308TB", "B38M", "JFK", "ORD", "13:01", "15:14", "133"]
-    assert "no data for: 2026-12-13" in out
+    assert lines[2].split() == ["2026-12-12", "AAL1180", "N308TB", "B38M", "ORD", "DEN", "17:38", "19:18", "101"]
+    assert lines[3].split() == ["2026-12-12", "AAL2557", "N308TB", "B38M", "JFK", "ORD", "13:01", "15:14", "133"]
+    assert "no flight list for: 2026-12-13" in out
+
+
+def test_cli_flights_truncated(api: FakeApi) -> None:
+    body = dict(fixture("flights_hex"))
+    body["total"] = 812
+    api.add("/flights/hex/a33eb5", reply(body=body))
+    code, out, _, _ = run(api, "flights", "hex", "a33eb5")
+    assert out.startswith("812 flights for hex a33eb5")
+    assert "the API lists the newest 2 of 812 flights: narrow --from/--to for the others" in out
 
 
 def test_cli_flights_reg_wide_and_json(api: FakeApi) -> None:
     api.add("/flights/registration/N308TB", reply(name="flights_hex"))
     code, out, _, _ = run(api, "flights", "registration", "n308tb", "--wide")
-    assert code == 0 and "FROM_MATCH" in out and "approach" in out and "Denver International" in out
+    head = out.splitlines()[1].split()
+    assert code == 0 and head[-5:] == ["HEX", "FROM_NAME", "FROM_MATCH", "TO_NAME", "TO_MATCH"]
+    assert "approach" in out and "Denver International Airport" in out
     code, out, _, _ = run(api, "flights", "reg", "N308TB", "--json")
     assert json.loads(out) == fixture("flights_hex")
 
 
 def test_cli_flights_callsign(api: FakeApi) -> None:
-    api.add("/flights/callsign/JBU182?days=14", reply(name="flights_callsign"))
-    code, out, _, _ = run(api, "flights", "callsign", "JBU182", "--days", "14")
+    api.add("/flights/callsign/JBU182?days=7", reply(name="flights_callsign"))
+    code, out, _, _ = run(api, "flights", "callsign", "JBU182", "--days", "7")
     assert code == 0
-    assert out.splitlines()[0].startswith("1 flight for callsign JBU182, last 14 days · covers")
-    assert "usual routes: JFK-FLL (6)" in out
+    assert out.splitlines()[0] == "1 flight for callsign JBU182, last 7 days · covers 2026-12-07 to 2026-12-13"
+    assert "usual routes: JFK-FLL (1, last 2026-12-12)" in out
+    assert "no flight list for: 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11 and 1 more" in out
 
 
-def test_cli_flights_airport_iso_times(api: FakeApi) -> None:
+def test_cli_flights_callsign_matched_in_another_form(api: FakeApi) -> None:
+    api.add("/flights/callsign/B6182", reply(name="flights_callsign"))
+    code, out, _, _ = run(api, "flights", "callsign", "B6182")
+    assert out.splitlines()[0].startswith("1 flight for callsign JBU182 (asked B6182), last 7 days")
+
+
+def test_cli_flights_callsign_nothing_matched(api: FakeApi) -> None:
+    api.add("/flights/callsign/B6999", reply(name="flights_callsign_none"))
+    code, out, _, _ = run(api, "flights", "callsign", "B6999")
+    assert code == 0 and out.startswith("no flights for callsign B6999, last 7 days") and "tried: B6999, JBU999" in out
+
+
+def test_cli_flights_airport(api: FakeApi) -> None:
     api.add("/flights/airport/KJFK?type=arrivals&date=2026-12-12", reply(name="flights_airport"))
     code, out, _, _ = run(api, "flights", "airport", "KJFK", "--type", "arrivals", "--date", "2026-12-12")
     assert code == 0
-    assert out.splitlines()[0].startswith("1 flight arriving at KJFK on 2026-12-12 · covers 2026-12-12 ·")
-    assert out.splitlines()[2].split()[4:8] == ["PHL", "JFK", "10:58", "12:03"]
+    lines = out.splitlines()
+    assert lines[0] == "2 flights arriving at JFK (John F Kennedy International Airport) on 2026-12-12"
+    assert lines[2].split()[1:8] == ["RPA5798", "N223JQ", "E75L", "PHL", "JFK", "10:58", "12:03"]
+    assert lines[3].split()[:3] == ["2026-12-12", "JFK", "11:40"]  # no callsign, reg, type or origin
+
+
+def test_cli_flights_airport_default_day_comes_from_the_answer(api: FakeApi) -> None:
+    api.add("/flights/airport/JFK", reply(name="flights_airport"))
+    code, out, _, _ = run(api, "flights", "airport", "JFK")
+    assert out.splitlines()[0].endswith("on 2026-12-12")
+
+
+def test_cli_trace_days_cut_to_the_plan(api: FakeApi) -> None:
+    api.add("/trace/hex/a33eb5", reply(name="trace_days_cut"))
+    code, out, _, _ = run(api, "trace", "a33eb5")
+    assert "412 older days are beyond your plan's 7 days" in out
+    assert "the list may be incomplete" in out
 
 
 @pytest.mark.parametrize("path, argv, status, name, code, text", [
     ("/trace/hex/a33eb5", ["trace", "a33eb5"], 429, "error_429_daily_cap", cli.EXIT_PLAN,
-     "1,000 history requests per UTC day (counted per ip); history requests are refused until 2026-12-14"),
+     "this key used up the day's 1,000 history requests; history requests are refused until 2026-12-14T00:00:00Z"),
     ("/trace/hex/a33eb5/2024-02-01", ["trace", "a33eb5", "2024-02-01"], 403, "error_403_tracks_depth", cli.EXIT_PLAN,
      "your plan reaches back 30 days, this asked for 400; the crew plan reaches it"),
     ("/trace/hex/a33eb5/2023-12-31", ["trace", "a33eb5", "2023-12-31"], 400, "error_400_history_start",
@@ -362,11 +471,12 @@ def test_cli_flights_airport_iso_times(api: FakeApi) -> None:
     ("/flights/airport/ZZZ", ["flights", "airport", "ZZZ"], 404, "error_404_no_data_airport", cli.EXIT_USAGE,
      "check the airport code"),
     ("/flights/hex/a33eb5", ["flights", "hex", "a33eb5"], 503, "error_503_history", cli.EXIT_RETRY_LATER,
-     "history is unavailable right now"),
+     "history is unavailable right now (HTTP 503): the flight history is not available yet\n"
+     "  try again shortly, waiting longer each time (for example 10, 30, then 60 seconds)"),
 ])
 def test_cli_history_errors(api: FakeApi, path: str, argv: List[str], status: int, name: str, code: int,
                             text: str) -> None:
     api.add(path, reply(status, name=name, headers={"Retry-After": "3"} if status == 429 else None))
     rc, out, err, waits = run(api, *argv)
     assert rc == code and out == "" and text in err and waits == []
-    assert "docs: https://tailhex.com/docs/reference/#history" in err
+    assert "docs: https://tailhex.com/docs/errors/#" in err
