@@ -261,8 +261,8 @@ class HistoryDepthError(PlanLimitError):
 class HistoryDailyCapError(PlanLimitError):
     """429 ``history-daily-cap``: the Free plan's history requests per UTC day are used up.
 
-    The cap is shared per IP (``scope``). Never retried by the client: the same request is
-    refused until ``resets``, whatever ``Retry-After`` says.
+    The cap is counted per key and IP address (``scope`` says how, as sent). Never retried by
+    the client: the same request is refused until ``resets``, whatever ``Retry-After`` says.
     """
 
     def _fallback_url(self) -> str:

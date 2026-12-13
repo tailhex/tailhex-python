@@ -176,7 +176,7 @@ Two kinds of history, both under the same key:
 - **Tracks**: the positions recorded for one aircraft on one UTC day. They go back to **January 1, 2024**.
 - **Flight lists**: flights with departure and arrival airports, by aircraft, callsign or airport. They start on **December 12, 2026** and are built every night; when no list is available yet, a flight-list route answers 503 (`history-unavailable`, exit code 6).
 
-On the Free plan, history requests also have a daily cap: 1,000 history requests per UTC day, shared by the keys on the same IP address. Over it the answer is 429 `history-daily-cap` (exit code 5); the client does not retry it. A plan that reaches back a limited number of days answers 403 (`tracks-depth`, `flights-depth`) for older dates, with `max_days` in the body; `trace HEX` shows the plan's `max_days` when there is one.
+On the Free plan, history requests also have a daily cap: 1,000 history requests per UTC day, counted per key and IP address. Over it the answer is 429 `history-daily-cap` (exit code 5); the client does not retry it. A plan that reaches back a limited number of days answers 403 (`tracks-depth`, `flights-depth`) for older dates, with `max_days` in the body; `trace HEX` shows the plan's `max_days` when there is one.
 
 The output below comes from the test fixtures: the values are synthetic, the shapes are real.
 

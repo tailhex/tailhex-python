@@ -13,8 +13,8 @@ Not part of the test suite (pytest never collects it, CI never runs it). Run it 
    (``trace_days``);
 5. the track of the last of those days (``trace``), or of 2024-01-01 if there is none.
 
-Every request is within the Free plan's limits (steps 4 and 5 count against the Free plan's
-daily history cap too). Exit code 0 when all five answered.
+Every request is within the Free plan's limits (steps 4 and 5 also count against the Free
+plan's daily history cap: 1,000 history requests per UTC day). Exit code 0 when all five answered.
 """
 
 from __future__ import annotations

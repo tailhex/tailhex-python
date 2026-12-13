@@ -141,8 +141,7 @@ def from_exception(exc: BaseException, key_source: Optional[str] = None) -> CliE
                                   "details": {k: v for k, v in exc.body.items() if k not in ("msg", "help", "code")}}
         if isinstance(exc, HistoryDailyCapError):
             per_day = f"{exc.limit_per_day:,} history requests per UTC day" if exc.limit_per_day else "a daily history cap"
-            scope = " shared by the keys on the same IP address" if exc.scope == "ip" else \
-                (f" (scope: {exc.scope})" if exc.scope else "")
+            scope = f" (counted per {exc.scope})" if exc.scope else ""
             until = f"until {exc.resets}" if exc.resets else "until the next UTC day"
             upgrade = f"; the API suggests the {exc.upgrade_to} plan" if exc.upgrade_to else ""
             return CliError(f"daily history cap reached (HTTP 429): {exc.message}", exit_code=EXIT_PLAN,

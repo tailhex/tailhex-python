@@ -352,7 +352,7 @@ def test_cli_flights_airport_iso_times(api: FakeApi) -> None:
 
 @pytest.mark.parametrize("path, argv, status, name, code, text", [
     ("/trace/hex/a33eb5", ["trace", "a33eb5"], 429, "error_429_daily_cap", cli.EXIT_PLAN,
-     "1,000 history requests per UTC day shared by the keys on the same IP address"),
+     "1,000 history requests per UTC day (counted per ip); history requests are refused until 2026-12-14"),
     ("/trace/hex/a33eb5/2024-02-01", ["trace", "a33eb5", "2024-02-01"], 403, "error_403_tracks_depth", cli.EXIT_PLAN,
      "your plan reaches back 30 days, this asked for 400; the crew plan reaches it"),
     ("/trace/hex/a33eb5/2023-12-31", ["trace", "a33eb5", "2023-12-31"], 400, "error_400_history_start",
