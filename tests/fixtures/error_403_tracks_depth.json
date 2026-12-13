@@ -1,0 +1,9 @@
+{
+  "msg": "older than your plan reaches",
+  "code": "tracks-depth",
+  "max_days": 30,
+  "requested_days": 400,
+  "plans": "https://tailhex.com/api/#plans",
+  "upgrade_to": "crew",
+  "help": "https://tailhex.com/docs/reference/#history"
+}

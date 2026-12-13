@@ -1,0 +1,9 @@
+{
+  "msg": "no flight list for 2026-11-01",
+  "code": "no-data",
+  "available": {
+    "from": "2026-12-12",
+    "to": "2026-12-12"
+  },
+  "help": "https://tailhex.com/docs/reference/#history"
+}

@@ -1,0 +1,10 @@
+{
+  "msg": "daily history limit reached",
+  "code": "history-daily-cap",
+  "limit_per_day": 1000,
+  "scope": "ip",
+  "resets": "2026-12-14T00:00:00Z",
+  "plans": "https://tailhex.com/api/#plans",
+  "upgrade_to": "solo",
+  "help": "https://tailhex.com/docs/reference/#history"
+}

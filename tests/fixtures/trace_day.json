@@ -1,0 +1,106 @@
+{
+  "hex": "a33eb5",
+  "r": "N308TB",
+  "t": "B38M",
+  "desc": "BOEING 737-8",
+  "year": "2023",
+  "dbFlags": 0,
+  "date": "2026-12-10",
+  "points": [
+    {
+      "now": 1796907720000,
+      "lat": 40.6413,
+      "lon": -73.7781,
+      "alt_baro": "ground",
+      "gs": 12.0,
+      "track": 310.0,
+      "type": "adsb_icao",
+      "flight": "AAL2557 ",
+      "squawk": "3341",
+      "category": "A3"
+    },
+    {
+      "now": 1796908170000,
+      "lat": 40.6672,
+      "lon": -73.8304,
+      "alt_baro": 1800,
+      "gs": 165.2,
+      "track": 312.4,
+      "type": "adsb_icao",
+      "alt_geom": 1925,
+      "baro_rate": 2304,
+      "ias": 162,
+      "roll": -1.4,
+      "flight": "AAL2557 "
+    },
+    {
+      "now": 1796909470000,
+      "lat": 41.2051,
+      "lon": -76.9902,
+      "alt_baro": 35000,
+      "gs": 471.8,
+      "track": 281.0,
+      "type": "adsb_icao",
+      "alt_geom": 36125,
+      "baro_rate": 0,
+      "ias": 274
+    },
+    {
+      "now": 1796912445000,
+      "lat": 41.602,
+      "lon": -84.9917,
+      "alt_baro": 35000,
+      "gs": 455.1,
+      "track": 279.3,
+      "type": "mlat",
+      "stale": true
+    },
+    {
+      "now": 1796914925000,
+      "lat": 41.92,
+      "lon": -87.65,
+      "alt_baro": 4500,
+      "gs": 210.4,
+      "track": 282.0,
+      "type": "adsb_icao",
+      "geom_rate": -960,
+      "squawk": "3341"
+    },
+    {
+      "now": 1796915500000,
+      "lat": 41.9786,
+      "lon": -87.9048,
+      "alt_baro": "ground",
+      "gs": 22.0,
+      "track": 270.0,
+      "type": "adsb_icao"
+    },
+    {
+      "now": 1796924400000,
+      "lat": 41.979,
+      "lon": -87.902,
+      "alt_baro": "ground",
+      "gs": 8.0,
+      "track": 90.0,
+      "type": "adsb_icao",
+      "flight": "AAL1180 ",
+      "new_leg": true
+    },
+    {
+      "now": 1796925915000,
+      "lat": 41.7012,
+      "lon": -86.8811,
+      "alt_baro": 19000,
+      "gs": 402.7,
+      "track": 101.5,
+      "type": "adsb_icao",
+      "baro_rate": 1600,
+      "emergency": "none"
+    }
+  ],
+  "total": 8,
+  "msg": "No error",
+  "now": 1797152400000,
+  "ctime": 1797152400000,
+  "ptime": 31
+}

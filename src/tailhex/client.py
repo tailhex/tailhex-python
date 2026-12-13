@@ -1,12 +1,13 @@
 """The client: one ``Client`` with a method per API route. Standard library only.
 
-Every route is a GET under ``https://api.tailhex.com/api/aircraft/v2/`` that answers
-``{"ac": [...], "msg", "now", "total", "ctime", "ptime"}``; every method returns that
-answer as an ``AircraftList``.
+Every route is a GET under ``https://api.tailhex.com/api/aircraft/v2/``. The live routes
+answer ``{"ac": [...], "msg", "now", "total", "ctime", "ptime"}`` (``AircraftList``); the
+history routes answer a day list (``TraceDays``), a day's track (``Track``) or a flight list
+(``FlightList``).
 
-Adding a route (for example when history routes are published): a model in ``models.py``
-for its answer, a method here that builds the path and calls ``self._get()``, a command in
-``cli.py``, a fixture and tests. Only routes that are live and documented belong here.
+Adding a route: a model in ``models.py`` for its answer, a method here that builds the path
+and calls ``self._get()``, a command in ``cli.py``, a fixture and tests. Only routes that are
+live belong here.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from ._version import __version__
@@ -36,7 +38,7 @@ from .errors import (
     header,
     retry_after,
 )
-from .models import AircraftList, Limits
+from .models import AircraftList, FlightList, Limits, TraceDays, Track
 
 BASE_URL = "https://api.tailhex.com/api/aircraft/v2"
 #: The environment variable read when no key is passed.
@@ -53,6 +55,8 @@ MAX_VALUES_PER_REQUEST = 100
 _EMPTY_LOOKUP = "000000"
 
 Number = Union[int, float]
+#: A UTC day: a ``date``, a ``datetime`` (converted to UTC) or ``"YYYY-MM-DD"``.
+Day = Union[date, datetime, str]
 Values = Union[str, int, Iterable[Union[str, int]]]
 #: Called before each retry with (retry number from 1, seconds to wait, reason).
 RetryHook = Callable[[int, float, str], None]
@@ -61,6 +65,10 @@ _HEX = re.compile(r"~?[0-9a-f]{6}")
 _SQUAWK = re.compile(r"[0-7]{4}")
 _TYPE = re.compile(r"[A-Z0-9]{2,4}")
 _TEXT = re.compile(r"[A-Z0-9][A-Z0-9-]{0,15}")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_AIRPORT = re.compile(r"[A-Z0-9]{3,4}")
+#: The directions of ``flights_at_airport()``.
+DIRECTIONS = ("departures", "arrivals")
 
 
 @dataclass(frozen=True)
@@ -231,6 +239,60 @@ class Client:
         """Aircraft on the FAA LADD program (``/ladd``). Needs the LADD/PIA add-on, else ``AddonRequiredError``."""
         return self._aircraft("/ladd")
 
+    # --------------------------------------------------------------- history
+    #
+    # Tracks go back to 2024-01-01; flight lists exist from 2026-12-12. On the Free plan,
+    # history requests also count against a daily cap (HistoryDailyCapError, never retried).
+
+    def trace_days(self, hex_address: str) -> TraceDays:
+        """The UTC days with a recorded track for one aircraft (``trace/hex/{hex}``)."""
+        return TraceDays.from_json(*self._object(f"/trace/hex/{_one_hex(hex_address)}"))
+
+    def trace(self, hex_address: str, day: Day) -> Track:
+        """One aircraft's track for one UTC day (``trace/hex/{hex}/{YYYY-MM-DD}``).
+
+        A day without a track is an empty ``Track``, not an error. A day before the history
+        starts raises ``HistoryStartError``.
+        """
+        return Track.from_json(*self._object(f"/trace/hex/{_one_hex(hex_address)}/{_day(day, 'day')}"))
+
+    def flights_by_hex(self, hex_address: str, start: Optional[Day] = None,
+                       end: Optional[Day] = None) -> FlightList:
+        """One aircraft's flights (``flights/hex/{hex}?from=&to=``): at most 31 days per request;
+        by default the last 7 days available."""
+        return self._flights(f"/flights/hex/{_one_hex(hex_address)}", {"from": _opt_day(start, "start"),
+                                                                       "to": _opt_day(end, "end")})
+
+    def flights_by_registration(self, registration: str, start: Optional[Day] = None,
+                                end: Optional[Day] = None) -> FlightList:
+        """One aircraft's flights by registration, e.g. ``"N990JL"`` (``flights/registration/{reg}``)."""
+        reg = _one(_text_values((registration,), "registration"), "registration")
+        return self._flights(f"/flights/registration/{urllib.parse.quote(reg, safe='')}",
+                             {"from": _opt_day(start, "start"), "to": _opt_day(end, "end")})
+
+    def flights_by_callsign(self, callsign: str, days: Optional[int] = None) -> FlightList:
+        """The flights of a callsign over the last ``days`` days (1-14, default 7), with its
+        ``usual`` routes (``flights/callsign/{callsign}?days=``)."""
+        cs = _one(_text_values((callsign,), "callsign"), "callsign")
+        if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 14):
+            raise ValueError(f"days must be a whole number from 1 to 14, not {days!r}")
+        return self._flights(f"/flights/callsign/{urllib.parse.quote(cs, safe='')}",
+                             {"days": None if days is None else str(days)})
+
+    def flights_at_airport(self, airport: str, direction: Optional[str] = None,
+                           day: Optional[Day] = None) -> FlightList:
+        """An airport's departures or arrivals for one UTC day (``flights/airport/{code}?type=&date=``).
+
+        ``airport`` is an ICAO (``KJFK``) or IATA (``JFK``) code; ``direction`` is
+        ``"departures"`` (the API's default) or ``"arrivals"``; ``day`` defaults to yesterday.
+        """
+        code = str(airport).strip().upper()
+        if not _AIRPORT.fullmatch(code):
+            raise ValueError(f"an airport is an ICAO (KJFK) or IATA (JFK) code, not {airport!r}")
+        if direction is not None and direction not in DIRECTIONS:
+            raise ValueError(f"direction is 'departures' or 'arrivals', not {direction!r}")
+        return self._flights(f"/flights/airport/{code}", {"type": direction, "date": _opt_day(day, "day")})
+
     # ----------------------------------------------------------------- other
 
     def usage(self) -> Limits:
@@ -252,12 +314,20 @@ class Client:
 
     # ------------------------------------------------------------- internals
 
-    def _aircraft(self, path: str) -> AircraftList:
-        answer = self._get(path)
+    def _object(self, path: str, params: Optional[Mapping[str, Optional[str]]] = None
+                ) -> Tuple[Dict[str, Any], Optional[Limits]]:
+        """A GET whose answer must be a JSON object: (the object, that answer's limits)."""
+        answer = self._get(path, params)
         if not isinstance(answer.data, dict):
             raise ApiError(f"unexpected answer: a JSON object was expected, got {type(answer.data).__name__}",
                            status=200, headers=answer.headers, limits=answer.limits)
-        return AircraftList.from_json(answer.data, answer.limits)
+        return answer.data, answer.limits
+
+    def _aircraft(self, path: str) -> AircraftList:
+        return AircraftList.from_json(*self._object(path))
+
+    def _flights(self, path: str, params: Mapping[str, Optional[str]]) -> FlightList:
+        return FlightList.from_json(*self._object(path, params))
 
     def _lookup(self, route: str, values: List[str]) -> AircraftList:
         parts = []
@@ -269,6 +339,9 @@ class Client:
     def _retry_delay(self, error: ApiError, attempt: int) -> Optional[float]:
         """Seconds to wait before sending again, or None to raise now."""
         backoff = self.backoff * (2 ** attempt)
+        if isinstance(error, ServiceUnavailableError) and error.code == "history-unavailable" \
+                and error.retry_after is None:
+            return None  # "retry later", with no time: not worth waiting here
         if isinstance(error, (RateLimitError, ServiceUnavailableError)):
             delay = error.retry_after if error.retry_after is not None else backoff
         elif isinstance(error, ServerError):
@@ -283,8 +356,11 @@ class Client:
         if delay > 0:
             self._sleep(delay)
 
-    def _get(self, path: str) -> Response:
+    def _get(self, path: str, params: Optional[Mapping[str, Optional[str]]] = None) -> Response:
         url = self.base_url + path
+        query = {k: v for k, v in (params or {}).items() if v is not None}
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
         headers = {
             KEY_HEADER: self._api_key,
             "User-Agent": self.user_agent,
@@ -365,6 +441,38 @@ def _flatten(values: Tuple[Values, ...]) -> List[str]:
                 continue
             out.extend(part.strip() for part in str(item).split(",") if part.strip())
     return out
+
+
+def _one(values: List[str], what: str) -> str:
+    if len(values) != 1:
+        raise ValueError(f"one {what}, not {len(values)}")
+    return values[0]
+
+
+def _one_hex(value: str) -> str:
+    return _one(_hex_values((value,)), "ICAO hex address")
+
+
+def _day(value: Day, name: str) -> str:
+    """A UTC day as ``YYYY-MM-DD``."""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if not _DAY.fullmatch(text):
+        raise ValueError(f"{name} must be a date or YYYY-MM-DD, not {value!r}")
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"{name} is not a real date: {value!r}") from None
+    return text
+
+
+def _opt_day(value: Optional[Day], name: str) -> Optional[str]:
+    return None if value is None else _day(value, name)
 
 
 def _require(values: List[str], what: str) -> List[str]:

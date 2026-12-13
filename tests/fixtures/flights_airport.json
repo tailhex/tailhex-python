@@ -1,0 +1,47 @@
+{
+  "airport": "KJFK",
+  "type": "arrivals",
+  "date": "2026-12-12",
+  "flights": [
+    {
+      "hex": "a1ecfd",
+      "r": "N223JQ",
+      "t": "E75L",
+      "flight": "RPA5798",
+      "from": {
+        "airport": "KPHL",
+        "iata": "PHL",
+        "name": "Philadelphia International Airport",
+        "country": "US",
+        "time": "2026-12-12T11:02:00Z",
+        "match": "ground"
+      },
+      "to": {
+        "airport": "KJFK",
+        "iata": "JFK",
+        "name": "John F Kennedy International Airport",
+        "country": "US",
+        "time": "2026-12-12T12:01:00Z",
+        "match": "low"
+      },
+      "first_seen": "2026-12-12T10:58:00Z",
+      "last_seen": "2026-12-12T12:03:00Z",
+      "duration_min": 65,
+      "date": "2026-12-12"
+    }
+  ],
+  "coverage": {
+    "from": "2026-12-12",
+    "to": "2026-12-12",
+    "missing": []
+  },
+  "summary": {
+    "flights": 1,
+    "minutes": 65,
+    "airports": 2
+  },
+  "msg": "No error",
+  "now": 1797152400000,
+  "ctime": 1797152400000,
+  "ptime": 5
+}

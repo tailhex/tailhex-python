@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional smoke test against the live API: exactly 3 requests on your key.
+"""Optional smoke test against the live API: exactly 5 requests on your key.
 
 Not part of the test suite (pytest never collects it, CI never runs it). Run it by hand:
 
@@ -8,9 +8,13 @@ Not part of the test suite (pytest never collects it, CI never runs it). Run it 
 1. every aircraft within 10 nm of New York JFK (``near``);
 2. the aircraft closest to Los Angeles LAX within 25 nm (``closest``);
 3. the first aircraft of step 1 by its ICAO hex (``by_hex``), or ``squawk 7700`` if step 1
-   was empty.
+   was empty;
+4. the days with a recorded track for that aircraft, or for a33eb5 if step 1 was empty
+   (``trace_days``);
+5. the track of the last of those days (``trace``), or of 2024-01-01 if there is none.
 
-Every request is within the Free plan's limits. Exit code 0 when all three answered.
+Every request is within the Free plan's limits (steps 4 and 5 count against the Free plan's
+daily history cap too). Exit code 0 when all five answered.
 """
 
 from __future__ import annotations
@@ -48,6 +52,18 @@ def main() -> int:
         else:
             looked = client.by_squawk(7700)
             print(f"3. squawk 7700: {len(looked)} aircraft")
+
+        seen = near.first
+        hex_address = seen.hex if seen is not None and not seen.hex.startswith("~") else "a33eb5"
+        days = client.trace_days(hex_address)
+        print(f"4. trace {hex_address}: {len(days)} days with a track, {days.first} to {days.last}, "
+              f"history since {days.history_since}, max_days={days.max_days}")
+
+        day = days.last or "2024-01-01"
+        track = client.trace(hex_address, day)
+        legs = track.legs()
+        print(f"5. trace {hex_address} {day}: {len(track)} points in {len(legs)} legs"
+              + (f", first at {track[0].time}, last at {track[-1].time}" if track else ""))
     except TailhexError as e:
         print(f"failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 1

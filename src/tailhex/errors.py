@@ -14,6 +14,8 @@ from .models import Limits
 
 ERRORS_URL = "https://tailhex.com/docs/errors/"
 PLANS_URL = "https://tailhex.com/pricing/"
+#: Where the history routes and their errors are documented.
+HISTORY_DOCS_URL = "https://tailhex.com/docs/reference/#history"
 
 
 class TailhexError(Exception):
@@ -31,7 +33,7 @@ class ApiError(TailhexError):
         status: the HTTP status code.
         message: the API's ``msg``.
         code: the API's machine-readable ``code`` when the body has one
-            (``addon-required``, ``busy``, ``plan-priority``).
+            (``addon-required``, ``busy``, ``plan-priority``, ``history-daily-cap``, ...).
         docs_url: what the error means and what to do.
         body: the JSON body (empty if it was not JSON).
         headers: the answer's headers.
@@ -64,6 +66,10 @@ class ApiError(TailhexError):
         url = self.body.get("help")
         if isinstance(url, str) and url.startswith("https://"):
             return url
+        return self._fallback_url()
+
+    def _fallback_url(self) -> str:
+        """The documented link when the answer carries no ``help``."""
         section = self._section()
         return f"{ERRORS_URL}#{section}" if section else ERRORS_URL
 
@@ -112,6 +118,12 @@ class PlanLimitError(ApiError):
     def plans_url(self) -> str:
         plans = self.body.get("plans")
         return plans if isinstance(plans, str) and plans.startswith("https://") else PLANS_URL
+
+    @property
+    def upgrade_to(self) -> Optional[str]:
+        """The plan that would allow the request, when the API names one."""
+        plan = self.body.get("upgrade_to")
+        return plan if isinstance(plan, str) else None
 
 
 class RadiusError(PlanLimitError):
@@ -189,6 +201,9 @@ class ServiceUnavailableError(ApiError):
     def _section(self) -> Optional[str]:
         return "503-plan-priority" if self.code == "plan-priority" else "503-busy"
 
+    def _fallback_url(self) -> str:
+        return HISTORY_DOCS_URL if self.code == "history-unavailable" else super()._fallback_url()
+
     @property
     def retry_after(self) -> Optional[float]:
         header_value = retry_after(self.headers)
@@ -197,11 +212,90 @@ class ServiceUnavailableError(ApiError):
         return _number(self.body.get("retry_after_s"))
 
 
+class HistoryStartError(BadRequestError):
+    """400 ``history-start``: a date before the first day of the history (``history_since``)."""
+
+    def _fallback_url(self) -> str:
+        return HISTORY_DOCS_URL
+
+    @property
+    def history_since(self) -> Optional[str]:
+        value = self.body.get("history_since")
+        return value if isinstance(value, str) else None
+
+
+class NoDataError(NotFoundError):
+    """404 ``no-data``: an unknown airport code, or no flight list for that date.
+
+    In the date case ``available`` holds the range that exists: ``{"from": ..., "to": ...}``.
+    """
+
+    def _fallback_url(self) -> str:
+        return HISTORY_DOCS_URL
+
+    @property
+    def available(self) -> Optional[Dict[str, Any]]:
+        value = self.body.get("available")
+        return dict(value) if isinstance(value, Mapping) else None
+
+
+class HistoryDepthError(PlanLimitError):
+    """403 ``tracks-depth`` / ``flights-depth``: older than the key's plan reaches.
+
+    ``max_days`` is how far back the plan reaches, ``requested_days`` how far back the
+    request asked, ``upgrade_to`` a plan that reaches it.
+    """
+
+    def _fallback_url(self) -> str:
+        return HISTORY_DOCS_URL
+
+    @property
+    def max_days(self) -> Optional[int]:
+        return _whole(self.body.get("max_days"))
+
+    @property
+    def requested_days(self) -> Optional[int]:
+        return _whole(self.body.get("requested_days"))
+
+
+class HistoryDailyCapError(PlanLimitError):
+    """429 ``history-daily-cap``: the Free plan's history requests per UTC day are used up.
+
+    The cap is shared per IP (``scope``). Never retried by the client: the same request is
+    refused until ``resets``, whatever ``Retry-After`` says.
+    """
+
+    def _fallback_url(self) -> str:
+        return HISTORY_DOCS_URL
+
+    @property
+    def limit_per_day(self) -> Optional[int]:
+        return _whole(self.body.get("limit_per_day"))
+
+    @property
+    def scope(self) -> Optional[str]:
+        value = self.body.get("scope")
+        return value if isinstance(value, str) else None
+
+    @property
+    def resets(self) -> Optional[str]:
+        value = self.body.get("resets")
+        return value if isinstance(value, str) else None
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        return retry_after(self.headers)
+
+
 class ServerError(ApiError):
     """Another 5xx: a temporary problem on the API's side. Retried with backoff before raising."""
 
     section = "5xx"
     retryable = True
+
+
+def _whole(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _number(value: Any) -> Optional[float]:
@@ -260,19 +354,29 @@ def error_from_response(status: int, headers: Mapping[str, str], raw: bytes,
         msg = body.get("msg")
         message = msg if isinstance(msg, str) and msg else f"HTTP {status}"
     kwargs: Dict[str, Any] = {"status": status, "body": body, "headers": headers, "limits": limits}
+    code = body.get("code")
     if status == 400:
+        if code == "history-start":
+            return HistoryStartError(message, **kwargs)
         return BadRequestError(message, **kwargs)
     if status == 401:
         return AuthError(message, **kwargs)
     if status == 403:
-        if body.get("code") == "addon-required" or "addon" in body:
+        if code in ("tracks-depth", "flights-depth"):
+            return HistoryDepthError(message, **kwargs)
+        if code == "addon-required" or "addon" in body:
             return AddonRequiredError(message, **kwargs)
         if "max_radius_nm" in body:
             return RadiusError(message, **kwargs)
         return ApiError(message, **kwargs)
     if status == 404:
+        if code == "no-data":
+            return NoDataError(message, **kwargs)
         return NotFoundError(message, **kwargs)
     if status == 429:
+        # Before the monthly quota: the daily cap's body also has "resets".
+        if code == "history-daily-cap" or "limit_per_day" in body:
+            return HistoryDailyCapError(message, **kwargs)
         if is_monthly_quota(body):
             return QuotaExceededError(message, **kwargs)
         return RateLimitError(message, **kwargs)

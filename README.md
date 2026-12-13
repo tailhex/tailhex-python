@@ -1,9 +1,9 @@
 # tailhex: Python client and command line for the Tailhex API
 
-`tailhex` is the Python client and command line for the [Tailhex API](https://tailhex.com/api/): live aircraft positions as JSON in the ADS-B Exchange v2-compatible format, with FAA registry data (tail number, make and model, year) for US-registered aircraft.
+`tailhex` is the Python client and command line for the [Tailhex API](https://tailhex.com/api/): live aircraft positions as JSON in the ADS-B Exchange v2-compatible format, with FAA registry data (tail number, make and model, year) for US-registered aircraft, plus each aircraft's daily tracks and flight lists.
 
 - A library: one `Client` with a method per API route, typed results, the plan's limits on every answer, retries that honor `Retry-After`, one exception per documented error.
-- A command line: `tailhex near 40.6413 -73.7781` prints the aircraft around New York JFK as a table; `--json` prints the API's own answer for scripts.
+- A command line: `tailhex near 40.6413 -73.7781` prints the aircraft around New York JFK as a table; `tailhex trace a33eb5 2026-12-10` prints a day's track; `--json` prints the API's own answer for scripts.
 - Python 3.9 or later, standard library only (no dependencies), typed (`py.typed`). No telemetry: the client sends only the requests you ask for.
 
 ```bash
@@ -68,6 +68,12 @@ tailhex <command> [arguments] [options]
 | `mil` | `/mil` | aircraft flagged as military |
 | `ladd` | `/ladd` | aircraft on the FAA LADD program (needs the LADD/PIA add-on) |
 | `pia` | `/pia` | aircraft on the FAA PIA program (needs the LADD/PIA add-on) |
+| `trace HEX` | `/trace/hex/{hex}` | the UTC days with a recorded track for one aircraft (tracks go back to January 1, 2024) |
+| `trace HEX DATE` | `/trace/hex/{hex}/{date}` | that day's track: a compact table, or `--csv` / `--geojson` |
+| `flights hex HEX [--from D --to D]` | `/flights/hex/{hex}` | one aircraft's flights, at most 31 days per request (default: the last 7 available) |
+| `flights reg REG [--from D --to D]` | `/flights/registration/{reg}` | the same by registration |
+| `flights callsign CALLSIGN [--days N]` | `/flights/callsign/{callsign}` | a callsign's flights over the last 1 to 14 days (default 7), with its usual routes |
+| `flights airport CODE [--type departures\|arrivals] [--date D]` | `/flights/airport/{code}` | an airport's departures (default) or arrivals for one UTC day (default: yesterday); ICAO or IATA code |
 | `login` | one request, to check the key | saves your key in a file only you can read |
 | `logout` | none | removes the saved key from this computer |
 | `whoami` | one request | where the key comes from, its plan and limits |
@@ -86,6 +92,8 @@ Every data command (`near` to `pia`) takes:
 | `--count N` | with `--watch`: stop after N refreshes |
 | `--timeout SECONDS` | seconds to wait for each answer (default 30) |
 | `--retries N` | retries after a 429 rate limit, a 503, a 5xx or a network error (default 3) |
+
+History commands (`trace`, `flights`) take `--json`, `--limit`, `--wide`, `--timeout` and `--retries`; `trace HEX DATE` also takes `--csv` or `--geojson`. They have no `--watch`. See [History](#history) below.
 
 ### Output
 
@@ -145,10 +153,10 @@ Scripts can rely on these:
 | --- | --- |
 | 0 | success, including an empty result |
 | 1 | any other error: a 5xx after the retries, an unknown route (404), an unexpected answer |
-| 2 | wrong usage: bad arguments, or a value the API refused (HTTP 400) |
+| 2 | wrong usage: bad arguments, a value the API refused (HTTP 400, including a date before the history starts), or no data for that value (HTTP 404 `no-data`: an unknown airport, a date without a flight list) |
 | 3 | no answer: network, DNS, TLS or timeout, after the retries |
 | 4 | no API key, or the API refused it (HTTP 401) |
-| 5 | a plan limit: radius above the plan (403), LADD/PIA add-on needed (403), monthly quota used up (429) |
+| 5 | a plan limit: radius above the plan (403), LADD/PIA add-on needed (403), history older than the plan reaches (403), monthly quota or the Free plan's daily history cap used up (429) |
 | 6 | try again later: per-minute rate limit (429) or API busy (503), after the retries |
 | 130 | interrupted (Ctrl-C) |
 
@@ -160,6 +168,82 @@ $ tailhex near 40.6413 -73.7781 --radius 400 --json
 ```
 
 In `--watch`, a temporary failure (429, 503, 5xx, network) is printed and the next refresh tries again; any other error ends the command with its exit code.
+
+## History
+
+Two kinds of history, both under the same key:
+
+- **Tracks**: the positions recorded for one aircraft on one UTC day. They go back to **January 1, 2024**.
+- **Flight lists**: flights with departure and arrival airports, by aircraft, callsign or airport. They start on **December 12, 2026** and are built every night; when no list is available yet, a flight-list route answers 503 (`history-unavailable`, exit code 6).
+
+On the Free plan, history requests also have a daily cap: 1,000 history requests per UTC day, shared by the keys on the same IP address. Over it the answer is 429 `history-daily-cap` (exit code 5); the client does not retry it. A plan that reaches back a limited number of days answers 403 (`tracks-depth`, `flights-depth`) for older dates, with `max_days` in the body; `trace HEX` shows the plan's `max_days` when there is one.
+
+The output below comes from the test fixtures: the values are synthetic, the shapes are real.
+
+```console
+$ tailhex trace a33eb5
+a33eb5: 5 days with a track, 2024-01-01 to 2026-12-10 · history since 2024-01-01
+2024-01-01  2024-01-02  2025-06-15  2026-12-09  2026-12-10
+plan free · 1,234 of 200,000 requests used this month
+
+$ tailhex trace a33eb5 2026-12-10 --limit 5
+a33eb5 N308TB B38M BOEING 737-8 (2023) · 2026-12-10 · 8 points in 2 legs, 13:02:00-18:05:15 UTC
+TIME_UTC      LAT       LON  ALT_FT  GS_KT  TRK  VS_FPM  CALLSIGN  SQK   NOTE
+13:02:00  40.6413  -73.7781  ground     12  310          AAL2557   3341
+14:20:45   41.602  -84.9917   35000    455  279                          stale
+15:11:40  41.9786  -87.9048  ground     22  270
+17:40:00   41.979   -87.902  ground      8   90          AAL1180         new leg
+18:05:15  41.7012  -86.8811   19000    403  102    1600
+showing 5 of 8 points, spread over the day (first, last and leg starts kept): --limit 0 for all, --csv or --geojson to export
+plan free · 1,234 of 200,000 requests used this month
+```
+
+The track table shows at most `--limit` points (default 50) spread over the day; the first point, the last and the first point of each leg are always among them. `NOTE` marks the start of a new leg, stale positions and declared emergencies. `--wide` adds geometric altitude, indicated airspeed, roll, category and source.
+
+`--csv` writes one row per point, with the API's field names as columns and `time_utc` (ISO 8601) first:
+
+```console
+$ tailhex trace a33eb5 2026-12-10 --csv | head -3
+time_utc,now,lat,lon,alt_baro,alt_geom,gs,track,baro_rate,geom_rate,ias,roll,flight,squawk,category,emergency,type,stale,new_leg
+2026-12-10T13:02:00.000Z,1796907720000,40.6413,-73.7781,ground,,12.0,310.0,,,,,AAL2557,3341,A3,,adsb_icao,false,false
+2026-12-10T13:09:30.000Z,1796908170000,40.6672,-73.8304,1800,1925,165.2,312.4,2304,,162,-1.4,AAL2557,,,,adsb_icao,false,false
+```
+
+`--geojson` writes a GeoJSON FeatureCollection (RFC 7946) with one Feature per leg: a LineString of `[longitude, latitude]` positions (cut into a MultiLineString where it crosses the antimeridian), with `hex`, `registration`, `type`, `date`, `leg`, `points`, `callsigns`, `start` and `end` as properties. Altitudes and speeds are in `--csv` and `--json`, not in the GeoJSON.
+
+```console
+$ tailhex flights reg N308TB
+2 flights for registration N308TB · covers 2026-12-12 to 2026-12-13 · 2 flights, 234 min, 3 airports
+DATE        CALLSIGN  REG     TYPE  FROM  TO   FIRST_UTC  LAST_UTC  MIN
+2026-12-12  AAL2557   N308TB  B38M  JFK   ORD  13:01      15:14     133
+2026-12-12  AAL1180   N308TB  B38M  ORD   DEN  17:38      19:18     101
+no data for: 2026-12-13
+plan free · 1,234 of 200,000 requests used this month
+
+$ tailhex flights callsign JBU182
+1 flight for callsign JBU182 · covers 2026-12-12 to 2026-12-13 · 1 flight, 106 min, 1 airport
+DATE        CALLSIGN  REG     TYPE  FROM  FIRST_UTC  LAST_UTC  MIN
+2026-12-12  JBU182    N990JL  A321  JFK   22:12      23:58     106
+usual routes: JFK-FLL (6)
+
+$ tailhex flights airport KJFK --type arrivals --date 2026-12-12
+1 flight arriving at KJFK on 2026-12-12 · covers 2026-12-12 · 1 flight, 65 min, 2 airports
+DATE        CALLSIGN  REG     TYPE  FROM  TO   FIRST_UTC  LAST_UTC  MIN
+2026-12-12  RPA5798   N223JQ  E75L  PHL   JFK  10:58      12:03      65
+```
+
+`FROM` and `TO` are the IATA code when there is one, else the ICAO code; empty when no airport was matched. `FIRST_UTC` and `LAST_UTC` are when the aircraft was first and last seen. `--wide` adds the airport names, the departure and arrival times, and how each airport was matched (`ground`, `low` or `approach`). "no data for" lists the days inside the range that have no flight list.
+
+Errors specific to history (the API's `help` link is shown with each):
+
+| Answer | `code` | Exit code | What to do |
+| --- | --- | --- | --- |
+| 400 | `history-start` | 2 | ask for a date from `history_since` (2024-01-01) on |
+| 400 | (none) | 2 | fix the hex, date, `--days` (1 to 14), `--type` or range (at most 31 days) |
+| 403 | `tracks-depth`, `flights-depth` | 5 | a date within `max_days`, or the plan in `upgrade_to` |
+| 404 | `no-data` | 2 | an existing airport code, or a date inside `available` |
+| 429 | `history-daily-cap` | 5 | wait until `resets` (the next UTC day), or a paid plan |
+| 503 | `history-unavailable` | 6 | try again later |
 
 ## Library
 
@@ -182,6 +266,12 @@ client = Client(user_agent="fleet-board/1.0")  # name your app; it goes before t
 | `by_type(*designators)` | `/type/{type},...` | `AircraftList` |
 | `military()` | `/mil` | `AircraftList` |
 | `ladd()`, `pia()` | `/ladd`, `/pia` | `AircraftList` (LADD/PIA add-on, else `AddonRequiredError`) |
+| `trace_days(hex)` | `/trace/hex/{hex}` | `TraceDays`: `dates`, `history_since`, `max_days` |
+| `trace(hex, day)` | `/trace/hex/{hex}/{date}` | `Track`: the day's `points` (`TrackPoint`), `legs()`; empty for a day without a track |
+| `flights_by_hex(hex, start=None, end=None)` | `/flights/hex/{hex}?from=&to=` | `FlightList` |
+| `flights_by_registration(reg, start=None, end=None)` | `/flights/registration/{reg}?from=&to=` | `FlightList` |
+| `flights_by_callsign(callsign, days=None)` | `/flights/callsign/{callsign}?days=` | `FlightList` with `usual` routes |
+| `flights_at_airport(code, direction=None, day=None)` | `/flights/airport/{code}?type=&date=` | `FlightList`; `direction` is `"departures"` or `"arrivals"` |
 | `usage()` | `/icao/000000` (matches nothing) | `Limits`: plan and usage, for one request |
 | `get(path)` | any path under the base URL | `Response`: parsed JSON, headers and limits, for routes this version does not wrap |
 
@@ -201,6 +291,27 @@ print(answer.now_datetime, answer.limits.plan if answer.limits else None)
 
 `client.limits` (and `.limits` on every result and on every API error) is the key's state from the response headers: `plan` (`X-Tailhex-Plan`: `free`, `solo`, `crew` or `operator`), `limit_per_min`, `quota_month`, `used_month`, `remaining_month` and `used_fraction`. The ids the plans had before they were renamed (`starter`, `pro`, `production`) are mapped to the current ones.
 
+History results:
+
+```python
+from datetime import date
+from tailhex import to_datetime
+
+days = client.trace_days("a33eb5")
+track = client.trace("a33eb5", days.last or date(2026, 12, 10))  # a date, a datetime (taken in UTC) or "YYYY-MM-DD"
+for leg in track.legs():
+    print(leg[0].time, leg[-1].time, len(leg), "points")
+for p in track:
+    print(p.time, p.lat, p.lon, p.altitude, p.ground_speed, p.vertical_rate, p.new_leg, p.stale)
+
+for f in client.flights_by_registration("N308TB", start="2026-12-12", end="2026-12-13"):
+    dep = f.origin.code if f.origin else None
+    arr = f.destination.code if f.destination else None
+    print(f.date, f.callsign, dep, arr, f.duration_min, to_datetime(f.first_seen))
+```
+
+`TrackPoint` has `time_ms` (`now`) and `time`, `lat`, `lon`, `altitude` (`alt_baro`: feet or `"ground"`), `ground_speed`, `track`, `source` (`type`), `geom_altitude`, `vertical_rate` (`baro_rate`, else `geom_rate`), `ias`, `roll`, `callsign`, `squawk`, `category`, `emergency`, `stale` and `new_leg` (a new leg starts at that point). `Flight` has `hex`, `registration`, `icao_type`, `callsign`, `origin` and `destination` (`from` and `to`: an `Airport` with `airport`, `iata`, `name`, `country`, `time`, `match` and `code`, or `None`), `first_seen`, `last_seen`, `duration_min` and `date`. `FlightList` has `flights`, `coverage` (`start`, `end`, `missing`), `summary` and `usual`. `tailhex.to_datetime()` reads a time from a flight list (milliseconds since the epoch or ISO 8601) as a UTC `datetime`. Every result keeps the JSON as received in `raw`.
+
 ### Retries
 
 The client is polite by default:
@@ -208,7 +319,8 @@ The client is polite by default:
 - 429 per-minute limit and 503 (busy or deferred by plan priority): it waits the `Retry-After` seconds, then sends the request again.
 - Other 5xx and network errors: it waits 1, 2, 4 seconds (`backoff` doubles; at least `Retry-After` when the answer has one).
 - At most `retries` times (default 3), and never longer than `max_retry_wait` seconds for one wait (default 60): a longer `Retry-After` raises at once.
-- Never on another 4xx (400, 401, 403, 404) and never on the monthly quota: the same request would fail again.
+- Never on another 4xx (400, 401, 403, 404), never on the monthly quota and never on the daily history cap (whatever its `Retry-After` says): the same request would fail again.
+- 503 `history-unavailable` is retried only when it carries a `Retry-After`.
 - Never follows a redirect, so the key is never sent to another address.
 
 ```python
@@ -231,9 +343,13 @@ Every exception is a `TailhexError`. Every `ApiError` has `status`, `message` (t
 | `QuotaExceededError` | 429: the monthly quota is used up | `quota_month`, `resets` |
 | `ServiceUnavailableError` | 503: busy or deferred by plan priority, after the retries | `retry_after` |
 | `ServerError` | another 5xx, after the retries | |
+| `HistoryStartError` | 400 `history-start`: a date before the history starts (a `BadRequestError`) | `history_since` |
+| `HistoryDepthError` | 403 `tracks-depth` / `flights-depth`: older than the plan reaches | `max_days`, `requested_days`, `upgrade_to`, `plans_url` |
+| `NoDataError` | 404 `no-data`: an unknown airport, or no flight list for that date (a `NotFoundError`) | `available` |
+| `HistoryDailyCapError` | 429 `history-daily-cap`: the Free plan's history requests for the UTC day are used up; never retried | `limit_per_day`, `scope`, `resets`, `retry_after`, `upgrade_to`, `plans_url` |
 | `TransportError` | no usable answer: network, timeout, TLS, a body that is not JSON | |
 
-`RadiusError`, `AddonRequiredError`, `RateLimitError` and `QuotaExceededError` are also `PlanLimitError`. Refused requests are not counted and never billed.
+`RadiusError`, `AddonRequiredError`, `RateLimitError`, `QuotaExceededError`, `HistoryDepthError` and `HistoryDailyCapError` are also `PlanLimitError`. A 503 `history-unavailable` is a `ServiceUnavailableError` with `code == "history-unavailable"`. Refused requests are not counted and never billed.
 
 ```python
 from tailhex import Client, QuotaExceededError, RadiusError
@@ -267,7 +383,7 @@ From the [pricing page](https://tailhex.com/pricing/) on the day this version wa
 
 - One record per aircraft in the ADS-B Exchange v2-compatible format. An existing ADS-B Exchange v2 client changes only its base URL and key: see [the migration guide](https://tailhex.com/docs/migrate-from-adsbexchange/).
 - Units: radius and distances in nautical miles, altitude in feet, speed in knots, times in milliseconds since the epoch (`now`, `ctime`).
-- Live positions only. There are no history routes today; `hex` returns the last known position of an aircraft seen within the last 48 hours, nothing older.
+- Live positions, plus history: daily tracks back to January 1, 2024, and flight lists from December 12, 2026 (see [History](#history)). `hex` returns the last known position of an aircraft seen within the last 48 hours.
 
 ## Configuration
 
@@ -282,7 +398,7 @@ The library reads only `TAILHEX_API_KEY` (or the key you pass); it never reads t
 ## Links
 
 - [Tailhex](https://tailhex.com) · [API overview](https://tailhex.com/api/) · [Quick start](https://tailhex.com/docs/)
-- [API reference](https://tailhex.com/docs/reference/) · [Errors and what to do](https://tailhex.com/docs/errors/) · [OpenAPI 3.1](https://tailhex.com/openapi.json)
+- [API reference](https://tailhex.com/docs/reference/) (history: [#history](https://tailhex.com/docs/reference/#history)) · [Errors and what to do](https://tailhex.com/docs/errors/) · [OpenAPI 3.1](https://tailhex.com/openapi.json)
 - [Pricing](https://tailhex.com/pricing/) · [FAA registry data](https://tailhex.com/faa-registry/) · [LADD and PIA aircraft](https://tailhex.com/ladd-pia/)
 - [Service status](https://tailhex.com/status/) · Support: support@tailhex.com
 - [Changelog of this package](https://github.com/tailhex/tailhex-python/blob/main/CHANGELOG.md) · [Issues](https://github.com/tailhex/tailhex-python/issues)
@@ -293,7 +409,7 @@ The library reads only `TAILHEX_API_KEY` (or the key you pass); it never reads t
 python -m pip install -e . pytest mypy
 python -m pytest        # local fixtures only: no request leaves your machine
 python -m mypy          # strict
-TAILHEX_API_KEY=th_... python scripts/smoke.py   # optional: 3 live requests on your key
+TAILHEX_API_KEY=th_... python scripts/smoke.py   # optional: 5 live requests on your key
 ```
 
 ## Licence

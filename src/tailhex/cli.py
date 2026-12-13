@@ -12,23 +12,29 @@ Nothing is sent anywhere but the API requests you ask for.
 from __future__ import annotations
 
 import argparse
+import csv
 import getpass
+import io
 import json
 import math
 import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple, TypeVar
 
 from ._version import __version__
-from .client import API_KEY_ENV, BASE_URL, KEY_URL, MAX_VALUES_PER_REQUEST, Client
+from .client import API_KEY_ENV, BASE_URL, DIRECTIONS, KEY_URL, MAX_VALUES_PER_REQUEST, Client
 from .config import ConfigError, config_path, load_key, readable_by_others, remove_key, save_key
 from .errors import (
     AddonRequiredError,
     ApiError,
     AuthError,
     BadRequestError,
+    HistoryDailyCapError,
+    HistoryDepthError,
+    HistoryStartError,
+    NoDataError,
     NotFoundError,
     QuotaExceededError,
     RadiusError,
@@ -38,7 +44,7 @@ from .errors import (
     TailhexError,
     TransportError,
 )
-from .models import Aircraft, AircraftList, Limits
+from .models import Aircraft, AircraftList, Flight, FlightList, Limits, TraceDays, Track, TrackPoint, to_datetime
 
 BASE_URL_ENV = "TAILHEX_BASE_URL"
 ACCOUNT_URL = "https://tailhex.com/account/"
@@ -58,10 +64,12 @@ EXIT_INTERRUPTED = 130
 EXIT_CODES: Tuple[Tuple[int, str], ...] = (
     (EXIT_OK, "success (an empty result is a success too)"),
     (EXIT_ERROR, "any other error: a 5xx after retries, an unexpected answer"),
-    (EXIT_USAGE, "wrong usage: bad arguments or a value the API refused (HTTP 400)"),
+    (EXIT_USAGE, "wrong usage: bad arguments, a value the API refused (HTTP 400), or no data for that value "
+                 "(HTTP 404 no-data: an unknown airport, a date without a flight list)"),
     (EXIT_NETWORK, "no answer: network, DNS, TLS or timeout, after retries"),
     (EXIT_AUTH, "no API key, or the API refused it (HTTP 401)"),
-    (EXIT_PLAN, "a plan limit: radius above the plan, LADD/PIA add-on needed, monthly quota used up"),
+    (EXIT_PLAN, "a plan limit: radius above the plan, LADD/PIA add-on needed, history older than the plan "
+                "reaches, monthly quota or the Free plan's daily history cap used up"),
     (EXIT_RETRY_LATER, "try again later: per-minute rate limit or API busy (HTTP 429/503), after retries"),
     (EXIT_INTERRUPTED, "interrupted (Ctrl-C)"),
 )
@@ -131,6 +139,31 @@ def from_exception(exc: BaseException, key_source: Optional[str] = None) -> CliE
         kind = type(exc).__name__
         common: Dict[str, Any] = {"docs": exc.docs_url, "kind": kind, "status": exc.status, "code": exc.code,
                                   "details": {k: v for k, v in exc.body.items() if k not in ("msg", "help", "code")}}
+        if isinstance(exc, HistoryDailyCapError):
+            per_day = f"{exc.limit_per_day:,} history requests per UTC day" if exc.limit_per_day else "a daily history cap"
+            scope = " shared by the keys on the same IP address" if exc.scope == "ip" else \
+                (f" (scope: {exc.scope})" if exc.scope else "")
+            until = f"until {exc.resets}" if exc.resets else "until the next UTC day"
+            upgrade = f"; the API suggests the {exc.upgrade_to} plan" if exc.upgrade_to else ""
+            return CliError(f"daily history cap reached (HTTP 429): {exc.message}", exit_code=EXIT_PLAN,
+                            hint=f"this key has {per_day}{scope}; history requests are refused {until}{upgrade}. "
+                                 f"Plans: {exc.plans_url}", **common)
+        if isinstance(exc, HistoryDepthError):
+            reach = f"your plan reaches back {exc.max_days} days" if exc.max_days is not None else \
+                "your plan does not reach that far back"
+            asked = f", this asked for {exc.requested_days}" if exc.requested_days is not None else ""
+            upgrade = f"; the {exc.upgrade_to} plan reaches it" if exc.upgrade_to else ""
+            return CliError(f"older than your plan reaches (HTTP 403): {exc.message}", exit_code=EXIT_PLAN,
+                            hint=f"{reach}{asked}{upgrade}. Plans: {exc.plans_url}", **common)
+        if isinstance(exc, HistoryStartError):
+            since = exc.history_since or "the first day of the history"
+            return CliError(f"before the history starts (HTTP 400): {exc.message}", exit_code=EXIT_USAGE,
+                            hint=f"the history starts on {since}", **common)
+        if isinstance(exc, NoDataError):
+            av = exc.available or {}
+            hint = (f"flight lists exist from {av.get('from')} to {av.get('to')}" if av else
+                    "check the airport code (ICAO like KJFK, or IATA like JFK) and the date")
+            return CliError(f"no data (HTTP 404): {exc.message}", exit_code=EXIT_USAGE, hint=hint, **common)
         if isinstance(exc, AuthError):
             if exc.status is None:
                 return CliError("no API key", exit_code=EXIT_AUTH, kind=kind,
@@ -159,7 +192,8 @@ def from_exception(exc: BaseException, key_source: Optional[str] = None) -> CliE
             return CliError(f"rate limit{per_min} (HTTP 429): {exc.message}", exit_code=EXIT_RETRY_LATER,
                             hint=f"wait {_seconds(exc.retry_after)} seconds, then go on at a steadier pace", **common)
         if isinstance(exc, ServiceUnavailableError):
-            what = "deferred by plan priority" if exc.code == "plan-priority" else "the API is busy"
+            what = {"plan-priority": "deferred by plan priority",
+                    "history-unavailable": "history is unavailable right now"}.get(exc.code or "", "the API is busy")
             return CliError(f"{what} (HTTP 503): {exc.message}", exit_code=EXIT_RETRY_LATER,
                             hint=f"try again in {_seconds(exc.retry_after)} seconds; not counted against your quota",
                             **common)
@@ -295,6 +329,25 @@ SEEN_COLUMN: Column = ("SEEN_S", lambda a: _num(a.seen, 1), True)
 FLAGS_COLUMN: Column = ("FLAGS", _flags, False)
 
 
+T = TypeVar("T")
+
+
+def grid(items: Sequence[T], columns: Sequence[Tuple[str, Callable[[T], str], bool]], *,
+         drop_empty: bool = True, keep: Sequence[str] = ()) -> str:
+    """A text table: one row per item; columns empty for every row are left out unless in ``keep``."""
+    cols = list(columns)
+    if drop_empty:
+        cols = [c for c in cols if c[0] in keep or any(c[1](x) for x in items)]
+    cells = [[col[1](x) for col in cols] for x in items]
+    widths = [max([len(col[0])] + [len(row[i]) for row in cells]) for i, col in enumerate(cols)]
+
+    def line(values: Sequence[str]) -> str:
+        parts = [v.rjust(w) if col[2] else v.ljust(w) for v, w, col in zip(values, widths, cols)]
+        return "  ".join(parts).rstrip()
+
+    return "\n".join([line([c[0] for c in cols])] + [line(row) for row in cells])
+
+
 def aircraft_table(aircraft: Sequence[Aircraft], *, geo: bool, wide: bool) -> str:
     columns: List[Column] = list(BASE_COLUMNS)
     if geo:
@@ -304,17 +357,8 @@ def aircraft_table(aircraft: Sequence[Aircraft], *, geo: bool, wide: bool) -> st
     columns.append(SEEN_COLUMN)
     if any(_flags(a) for a in aircraft):
         columns.append(FLAGS_COLUMN)
-    if not wide:
-        # Drop columns that are empty for every row (e.g. SQK on a list of gliders).
-        columns = [c for c in columns if c[0] in ("HEX", "CALLSIGN") or any(c[1](a) for a in aircraft)]
-    cells = [[col[1](a) for col in columns] for a in aircraft]
-    widths = [max([len(col[0])] + [len(row[i]) for row in cells]) for i, col in enumerate(columns)]
-
-    def line(values: Sequence[str]) -> str:
-        parts = [v.rjust(w) if col[2] else v.ljust(w) for v, w, col in zip(values, widths, columns)]
-        return "  ".join(parts).rstrip()
-
-    return "\n".join([line([c[0] for c in columns])] + [line(row) for row in cells])
+    # Without --wide, columns empty for every row (e.g. SQK on a list of gliders) are left out.
+    return grid(aircraft, columns, drop_empty=not wide, keep=("HEX", "CALLSIGN"))
 
 
 def _utc(dt: Optional[datetime]) -> str:
@@ -481,6 +525,310 @@ def _category_cmd(method: str, title: str) -> Callable[[Ctx, argparse.Namespace]
     return run
 
 
+# --------------------------------------------------------------------------- history
+
+
+def _clock(value: Any) -> str:
+    """A time from the API as HH:MM:SS (UTC); text the client can't read is shown as is."""
+    dt = to_datetime(value)
+    if dt is not None:
+        return dt.strftime("%H:%M:%S")
+    return "" if value is None else str(value)
+
+
+def _hhmm(value: Any) -> str:
+    text = _clock(value)
+    return text[:5] if len(text) == 8 and text[2] == ":" else text
+
+
+def render_days(days: TraceDays, limit: int) -> str:
+    since = f" · history since {days.history_since}" if days.history_since else ""
+    if not days.dates:
+        lines = [f"{days.hex}: no day with a track{since}"]
+    else:
+        lines = [f"{days.hex}: {len(days.dates):,} days with a track, {days.first} to {days.last}{since}"]
+        dates = sorted(days.dates)
+        shown = dates if limit <= 0 else dates[-limit:]
+        for i in range(0, len(shown), 7):
+            lines.append("  ".join(shown[i:i + 7]))
+        if len(shown) < len(dates):
+            lines.append(f"showing the last {len(shown)} of {len(dates):,} days: --limit 0 for all")
+    if days.max_days is not None:
+        lines.append(f"your plan reaches back {days.max_days} days")
+    plan = _plan_line(days.limits)
+    if plan:
+        lines.append(plan)
+    return "\n".join(lines)
+
+
+def _note(p: TrackPoint) -> str:
+    out = []
+    if p.new_leg:
+        out.append("new leg")
+    if p.stale:
+        out.append("stale")
+    if p.emergency and p.emergency != "none":
+        out.append(p.emergency)
+    return ",".join(out)
+
+
+PointColumn = Tuple[str, Callable[[TrackPoint], str], bool]
+POINT_COLUMNS: Tuple[PointColumn, ...] = (
+    ("TIME_UTC", lambda p: _clock(p.time_ms), False),
+    ("LAT", lambda p: _num(p.lat, 4), True),
+    ("LON", lambda p: _num(p.lon, 4), True),
+    ("ALT_FT", lambda p: _num(p.altitude), True),
+    ("GS_KT", lambda p: _num(p.ground_speed), True),
+    ("TRK", lambda p: _num(p.track), True),
+    ("VS_FPM", lambda p: _num(p.vertical_rate), True),
+    ("CALLSIGN", lambda p: p.callsign or "", False),
+    ("SQK", lambda p: p.squawk or "", False),
+)
+POINT_WIDE: Tuple[PointColumn, ...] = (
+    ("GEOM_FT", lambda p: _num(p.geom_altitude), True),
+    ("IAS_KT", lambda p: _num(p.ias), True),
+    ("ROLL", lambda p: _num(p.roll, 1), True),
+    ("CAT", lambda p: p.category or "", False),
+    ("SRC", lambda p: p.source or "", False),
+)
+POINT_NOTE: PointColumn = ("NOTE", _note, False)
+
+
+def sample_points(points: Sequence[TrackPoint], limit: int) -> List[TrackPoint]:
+    """At most ``limit`` points spread over the day: the first, the last and each leg's first
+    point are kept, the rest evenly spaced. All of them when ``limit`` is 0 or not exceeded."""
+    n = len(points)
+    if limit <= 0 or n <= limit:
+        return list(points)
+    keep = {0, n - 1} | {i for i, p in enumerate(points) if p.new_leg}
+    if len(keep) >= limit:
+        step = (n - 1) / (limit - 1) if limit > 1 else 0
+        return [points[round(i * step)] for i in range(limit)]
+    room = limit - len(keep)
+    step = n / (room + 1)
+    keep |= {min(n - 1, int(round(step * (k + 1)))) for k in range(room)}
+    return [points[i] for i in sorted(keep)][:limit]
+
+
+def render_track(track: Track, *, wide: bool, limit: int) -> str:
+    ident = " ".join(x for x in (track.hex, track.registration, track.icao_type, track.description) if x)
+    if track.year:
+        ident += f" ({track.year})"
+    day = track.date or "?"
+    if not track.points:
+        lines = [f"{ident} · {day} · no track that day"]
+    else:
+        legs = track.legs()
+        times = [p.time_ms for p in track.points if p.time_ms is not None]
+        span = f", {_clock(min(times))}-{_clock(max(times))} UTC" if times else ""
+        lines = [f"{ident} · {day} · {len(track.points):,} points in {len(legs)} "
+                 f"{'leg' if len(legs) == 1 else 'legs'}{span}"]
+        shown = sample_points(track.points, limit)
+        columns: List[PointColumn] = list(POINT_COLUMNS) + (list(POINT_WIDE) if wide else []) + [POINT_NOTE]
+        lines.append(grid(shown, columns, drop_empty=not wide, keep=("TIME_UTC",)))
+        if len(shown) < len(track.points):
+            lines.append(f"showing {len(shown)} of {len(track.points):,} points, spread over the day (first, last "
+                         "and leg starts kept): --limit 0 for all, --csv or --geojson to export")
+    plan = _plan_line(track.limits)
+    if plan:
+        lines.append(plan)
+    return "\n".join(lines)
+
+
+CSV_FIELDS = ("time_utc", "now", "lat", "lon", "alt_baro", "alt_geom", "gs", "track", "baro_rate", "geom_rate",
+              "ias", "roll", "flight", "squawk", "category", "emergency", "type", "stale", "new_leg")
+
+
+def track_csv(track: Track) -> str:
+    """One row per point, the API's field names as columns (``time_utc`` added, ISO 8601)."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CSV_FIELDS)
+    for p in track.points:
+        row: List[Any] = []
+        for name in CSV_FIELDS:
+            if name == "time_utc":
+                t = p.time
+                row.append(t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z" if t else "")
+            elif name in ("stale", "new_leg"):
+                row.append("true" if p.raw.get(name) is True else "false")
+            elif name == "flight":
+                row.append((p.raw.get("flight") or "").strip() if isinstance(p.raw.get("flight"), str) else "")
+            else:
+                value = p.raw.get(name)
+                row.append("" if value is None or isinstance(value, (dict, list)) else value)
+        writer.writerow(row)
+    return buf.getvalue()
+
+
+def track_geojson(track: Track) -> Dict[str, Any]:
+    """A GeoJSON FeatureCollection (RFC 7946): one Feature per leg, [lon, lat] positions.
+
+    A leg is a LineString, a MultiLineString when it crosses the antimeridian (cut there),
+    or a Point when it has a single position. Points without a position are skipped.
+    """
+    features: List[Dict[str, Any]] = []
+    for number, leg in enumerate(track.legs(), start=1):
+        located = [p for p in leg if p.lat is not None and p.lon is not None]
+        if not located:
+            continue
+        parts: List[List[List[float]]] = [[]]
+        previous: Optional[float] = None
+        for p in located:
+            assert p.lat is not None and p.lon is not None
+            if previous is not None and abs(p.lon - previous) > 180:
+                parts.append([])
+            parts[-1].append([p.lon, p.lat])
+            previous = p.lon
+        lines = [part for part in parts if len(part) >= 2]
+        geometry: Dict[str, Any]
+        if not lines:
+            geometry = {"type": "Point", "coordinates": parts[0][0]}
+        elif len(lines) == 1:
+            geometry = {"type": "LineString", "coordinates": lines[0]}
+        else:
+            geometry = {"type": "MultiLineString", "coordinates": lines}
+        times = [p.time for p in located if p.time is not None]
+        callsigns = sorted({p.callsign for p in located if p.callsign})
+        features.append({
+            "type": "Feature",
+            "geometry": geometry,
+            "properties": {
+                "hex": track.hex, "registration": track.registration, "type": track.icao_type,
+                "date": track.date, "leg": number, "points": len(located), "callsigns": callsigns,
+                "start": times[0].isoformat().replace("+00:00", "Z") if times else None,
+                "end": times[-1].isoformat().replace("+00:00", "Z") if times else None,
+            },
+        })
+    return {"type": "FeatureCollection", "features": features}
+
+
+def _airport_name(a: Any) -> str:
+    return (a.name or "") if a else ""
+
+
+FlightColumn = Tuple[str, Callable[[Flight], str], bool]
+FLIGHT_COLUMNS: Tuple[FlightColumn, ...] = (
+    ("DATE", lambda f: f.date or "", False),
+    ("CALLSIGN", lambda f: f.callsign or "", False),
+    ("REG", lambda f: f.registration or "", False),
+    ("TYPE", lambda f: f.icao_type or "", False),
+    ("FROM", lambda f: (f.origin.code or "") if f.origin else "", False),
+    ("TO", lambda f: (f.destination.code or "") if f.destination else "", False),
+    ("FIRST_UTC", lambda f: _hhmm(f.first_seen), False),
+    ("LAST_UTC", lambda f: _hhmm(f.last_seen), False),
+    ("MIN", lambda f: _num(f.duration_min), True),
+)
+FLIGHT_WIDE: Tuple[FlightColumn, ...] = (
+    ("HEX", lambda f: f.hex, False),
+    ("FROM_NAME", lambda f: _airport_name(f.origin), False),
+    ("DEP_UTC", lambda f: _hhmm(f.origin.time) if f.origin else "", False),
+    ("FROM_MATCH", lambda f: (f.origin.match or "") if f.origin else "", False),
+    ("TO_NAME", lambda f: _airport_name(f.destination), False),
+    ("ARR_UTC", lambda f: _hhmm(f.destination.time) if f.destination else "", False),
+    ("TO_MATCH", lambda f: (f.destination.match or "") if f.destination else "", False),
+)
+
+
+def _route(item: Any) -> str:
+    if isinstance(item, Mapping):
+        a, b = item.get("from"), item.get("to")
+        a = a.get("iata") or a.get("airport") if isinstance(a, Mapping) else a
+        b = b.get("iata") or b.get("airport") if isinstance(b, Mapping) else b
+        if a or b:
+            count = next((item.get(k) for k in ("flights", "count", "n") if isinstance(item.get(k), int)), None)
+            return f"{a or '?'}-{b or '?'}" + (f" ({count})" if count is not None else "")
+    return item if isinstance(item, str) else compact_json(item)
+
+
+def render_flights(result: FlightList, title: str, *, wide: bool, limit: int) -> str:
+    n = len(result.flights)
+    head = f"{n} {'flight' if n == 1 else 'flights'} {title}" if n else f"no flights {title}"
+    cov = result.coverage
+    if cov and (cov.start or cov.end):
+        head += f" · covers {cov.start} to {cov.end}" if cov.start != cov.end else f" · covers {cov.start}"
+    summary = result.summary
+    if summary:
+        parts = []
+        for key, one, many in (("flights", "flight", "flights"), ("minutes", "min", "min"),
+                               ("airports", "airport", "airports")):
+            value = summary.get(key)
+            if isinstance(value, list):
+                value = len(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                parts.append(f"{value:,} {one if value == 1 else many}")
+        if parts:
+            head += " · " + ", ".join(parts)
+    lines = [head]
+    shown = result.flights if limit <= 0 else result.flights[:limit]
+    if shown:
+        columns = list(FLIGHT_COLUMNS) + (list(FLIGHT_WIDE) if wide else [])
+        lines.append(grid(shown, columns, drop_empty=not wide, keep=("DATE", "CALLSIGN")))
+    if len(shown) < n:
+        lines.append(f"showing {len(shown)} of {n}: --limit N for more, --limit 0 for all")
+    if cov and cov.missing:
+        more = f" and {len(cov.missing) - 5} more" if len(cov.missing) > 5 else ""
+        lines.append(f"no data for: {', '.join(cov.missing[:5])}{more}")
+    if result.usual:
+        lines.append("usual routes: " + ", ".join(_route(u) for u in result.usual[:10]))
+    plan = _plan_line(result.limits)
+    if plan:
+        lines.append(plan)
+    return "\n".join(lines)
+
+
+def cmd_trace(ctx: Ctx, a: argparse.Namespace) -> int:
+    formats = [name for name in ("json", "geojson", "csv") if getattr(a, name, False)]
+    if len(formats) > 1:
+        raise _usage("choose one of --json, --geojson and --csv")
+    if a.date is None:
+        if a.geojson or a.csv:
+            raise _usage("--geojson and --csv go with a date: tailhex trace HEX YYYY-MM-DD")
+        days = ctx.client().trace_days(a.hex)
+        ctx.emit(compact_json(days.raw) if ctx.json else render_days(days, a.limit))
+        return EXIT_OK
+    track = ctx.client().trace(a.hex, a.date)
+    if a.geojson:
+        ctx.emit(compact_json(track_geojson(track)))
+    elif a.csv:
+        ctx.out.write(track_csv(track))
+        ctx.out.flush()
+    elif ctx.json:
+        ctx.emit(compact_json(track.raw))
+    else:
+        ctx.emit(render_track(track, wide=a.wide, limit=a.limit))
+    return EXIT_OK
+
+
+def _show_flights(ctx: Ctx, a: argparse.Namespace, result: FlightList, title: str) -> int:
+    ctx.emit(compact_json(result.raw) if ctx.json else render_flights(result, title, wide=a.wide, limit=a.limit))
+    return EXIT_OK
+
+
+def cmd_flights_hex(ctx: Ctx, a: argparse.Namespace) -> int:
+    result = ctx.client().flights_by_hex(a.value, a.since, a.until)
+    return _show_flights(ctx, a, result, f"for hex {a.value.strip().lower()}")
+
+
+def cmd_flights_reg(ctx: Ctx, a: argparse.Namespace) -> int:
+    result = ctx.client().flights_by_registration(a.value, a.since, a.until)
+    return _show_flights(ctx, a, result, f"for registration {a.value.strip().upper()}")
+
+
+def cmd_flights_callsign(ctx: Ctx, a: argparse.Namespace) -> int:
+    result = ctx.client().flights_by_callsign(a.value, a.days)
+    days = f", last {a.days} days" if a.days else ""
+    return _show_flights(ctx, a, result, f"for callsign {a.value.strip().upper()}{days}")
+
+
+def cmd_flights_airport(ctx: Ctx, a: argparse.Namespace) -> int:
+    result = ctx.client().flights_at_airport(a.code, a.type, a.date)
+    code = a.code.strip().upper()
+    where = f"arriving at {code}" if a.type == "arrivals" else f"departing {code}"
+    on = f" on {a.date}" if a.date else ""
+    return _show_flights(ctx, a, result, where + on)
+
+
 # --------------------------------------------------------------------------- account
 
 
@@ -622,13 +970,18 @@ EXAMPLES = """examples:
   tailhex type B38M --limit 20                Boeing 737-8s in the air, first 20 rows
   tailhex mil --json | jq '.ac | length'      the raw API JSON, for scripts
   tailhex near 47.4502 -122.3088 --watch 10   refresh every 10 s around Seattle-Tacoma
+  tailhex trace a33eb5                        the days with a recorded track (since 2024-01-01)
+  tailhex trace a33eb5 2026-12-10 --geojson   one day's track, as GeoJSON
+  tailhex flights reg N990JL                  an aircraft's flights (lists start 2026-12-12)
+  tailhex flights airport KJFK --type arrivals --date 2026-12-12
   tailhex login                               save your key (hidden prompt, file mode 0600)
   tailhex usage                               your plan and this month's requests
 
 The key comes from TAILHEX_API_KEY, else from the file `tailhex login` writes.
 Units: nautical miles, feet, knots. Errors go to stderr (JSON with --json).
-Exit codes: 0 ok, 1 error, 2 usage or HTTP 400, 3 network, 4 key missing or refused,
-5 plan limit (radius, add-on, monthly quota), 6 try again later (429/503), 130 Ctrl-C.
+Exit codes: 0 ok, 1 error, 2 usage, HTTP 400 or no data, 3 network, 4 key missing or refused,
+5 plan limit (radius, add-on, history depth, monthly quota, daily history cap),
+6 try again later (429/503), 130 Ctrl-C.
 Docs: https://tailhex.com/docs/ · a Free key: https://tailhex.com/api/#key"""
 
 
@@ -648,6 +1001,14 @@ COMMAND_EXAMPLES: Dict[str, str] = {
     "login": "  tailhex login                        paste the key at the hidden prompt\n"
              "  op read op://Private/Tailhex/key | tailhex login --stdin",
     "whoami": "  tailhex whoami\n  tailhex whoami --json",
+    "trace": "  tailhex trace a33eb5                          days with a track\n"
+             "  tailhex trace a33eb5 2026-12-10               that day's track, a compact table\n"
+             "  tailhex trace a33eb5 2026-12-10 --csv > a33eb5.csv\n"
+             "  tailhex trace a33eb5 2026-12-10 --geojson > a33eb5.geojson",
+    "flights": "  tailhex flights hex a33eb5 --from 2026-12-12 --to 2026-12-13\n"
+               "  tailhex flights reg N990JL\n"
+               "  tailhex flights callsign JBU182 --days 14\n"
+               "  tailhex flights airport KJFK --type arrivals --date 2026-12-12",
     "usage": "  tailhex usage\n  tailhex usage --json | jq .remaining_month",
 }
 
@@ -687,6 +1048,20 @@ def _rows(text: str) -> int:
     if value < 0:
         raise argparse.ArgumentTypeError("0 (all) or more")
     return value
+
+
+def _days(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"a whole number of days, not {text!r}") from None
+    if not 1 <= value <= 14:
+        raise argparse.ArgumentTypeError("1 to 14")
+    return value
+
+
+def _flights_usage(ctx: Ctx, a: argparse.Namespace) -> int:
+    raise _usage("flights needs a kind: hex, reg, callsign or airport (tailhex flights --help)")
 
 
 def _retries(text: str) -> int:
@@ -765,6 +1140,52 @@ def build_parser() -> argparse.ArgumentParser:
         "aircraft on the FAA LADD program (needs the LADD/PIA add-on)", data)
     add("pia", _category_cmd("pia", "on the FAA PIA program"),
         "aircraft on the FAA PIA program (needs the LADD/PIA add-on)", data)
+
+    hist_opts = _Parser(add_help=False)
+    h = hist_opts.add_argument_group("output")
+    h.add_argument("--json", action="store_true", help="print the API's JSON answer as is, on one line")
+    h.add_argument("--limit", type=_rows, default=DEFAULT_ROWS, metavar="N",
+                   help=f"table rows to show (default {DEFAULT_ROWS}, 0 for all); --json is never cut")
+    h.add_argument("--wide", action="store_true", help="more columns")
+    history = (hist_opts, net_opts)
+
+    sp = add("trace", cmd_trace, "an aircraft's days with a track, or one day's track (tracks since 2024-01-01)",
+             history)
+    sp.add_argument("hex", metavar="HEX", help="ICAO hex address, e.g. a33eb5")
+    sp.add_argument("date", nargs="?", metavar="DATE", help="YYYY-MM-DD (UTC): that day's track")
+    sp.add_argument("--geojson", action="store_true", help="with DATE: the track as GeoJSON, one Feature per leg")
+    sp.add_argument("--csv", action="store_true", help="with DATE: the track as CSV, one row per point")
+
+    fl = add("flights", _flights_usage, "flight lists by hex, registration, callsign or airport "
+                                        "(lists start 2026-12-12)", ())
+    fsub = fl.add_subparsers(dest="flights_kind", metavar="<kind>", parser_class=_Parser)
+
+    def add_flights(name: str, func: Callable[[Ctx, argparse.Namespace], int], text: str, example: str,
+                    aliases: Sequence[str] = ()) -> argparse.ArgumentParser:
+        fp = fsub.add_parser(name, help=text, description=text, parents=list(history), aliases=list(aliases),
+                             epilog="example:\n  " + example, formatter_class=argparse.RawDescriptionHelpFormatter)
+        fp.set_defaults(func=func)
+        return fp
+
+    fp = add_flights("hex", cmd_flights_hex, "one aircraft's flights by ICAO hex (at most 31 days per request)",
+                     "tailhex flights hex a33eb5 --from 2026-12-12 --to 2026-12-13")
+    fp.add_argument("value", metavar="HEX")
+    fp.add_argument("--from", dest="since", metavar="DATE", help="first day, YYYY-MM-DD (default: the last 7 available)")
+    fp.add_argument("--to", dest="until", metavar="DATE", help="last day, YYYY-MM-DD")
+    fp = add_flights("reg", cmd_flights_reg, "one aircraft's flights by registration (tail number)",
+                     "tailhex flights reg N990JL", aliases=["registration"])
+    fp.add_argument("value", metavar="REG")
+    fp.add_argument("--from", dest="since", metavar="DATE", help="first day, YYYY-MM-DD (default: the last 7 available)")
+    fp.add_argument("--to", dest="until", metavar="DATE", help="last day, YYYY-MM-DD")
+    fp = add_flights("callsign", cmd_flights_callsign, "a callsign's flights over the last days, and its usual routes",
+                     "tailhex flights callsign JBU182 --days 14")
+    fp.add_argument("value", metavar="CALLSIGN")
+    fp.add_argument("--days", type=_days, metavar="N", help="1 to 14 (default 7)")
+    fp = add_flights("airport", cmd_flights_airport, "an airport's departures or arrivals for one UTC day",
+                     "tailhex flights airport KJFK --type arrivals --date 2026-12-12")
+    fp.add_argument("code", metavar="CODE", help="ICAO (KJFK) or IATA (JFK) code")
+    fp.add_argument("--type", choices=DIRECTIONS, help="departures (default) or arrivals")
+    fp.add_argument("--date", metavar="DATE", help="YYYY-MM-DD, UTC (default: yesterday)")
 
     sp = add("login", cmd_login, "save your API key in a file only you can read (input hidden)",
              (json_only, net_opts))
