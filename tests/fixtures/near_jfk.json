@@ -1,0 +1,63 @@
+{
+  "ac": [
+    {
+      "hex": "a33eb5",
+      "type": "adsb_icao",
+      "r": "N308TB",
+      "t": "B38M",
+      "flight": "AAL2557",
+      "desc": "BOEING 737-8",
+      "year": "2023",
+      "alt_baro": 2850,
+      "gs": 263.9,
+      "track": 117.54,
+      "lat": 40.546449,
+      "lon": -73.767764,
+      "seen_pos": 0.533,
+      "seen": 0.3,
+      "dst": 5.651,
+      "dir": 174.3
+    },
+    {
+      "hex": "add376",
+      "type": "other",
+      "r": "N990JL",
+      "t": "A321",
+      "flight": "JBU182",
+      "desc": "AIRBUS A321-231",
+      "year": "2017",
+      "alt_baro": 0,
+      "gs": 134,
+      "track": 211,
+      "lat": 40.6495,
+      "lon": -73.751527,
+      "seen_pos": 33.001,
+      "seen": 33,
+      "dst": 1.415,
+      "dir": 66.2
+    },
+    {
+      "hex": "a1ecfd",
+      "type": "adsb_icao",
+      "r": "N223JQ",
+      "t": "E75L",
+      "flight": "RPA5798",
+      "desc": "EMBRAER-EMPRESA BRASILEIRA DE ERJ 170-200 LR",
+      "year": "2008",
+      "alt_baro": 1675,
+      "gs": 172.8,
+      "track": 192.03,
+      "lat": 40.601974,
+      "lon": -73.796479,
+      "seen_pos": 0.127,
+      "seen": 0,
+      "dst": 2.405,
+      "dir": 198.2
+    }
+  ],
+  "msg": "No error",
+  "now": 1797117744001,
+  "total": 3,
+  "ctime": 1797117744001,
+  "ptime": 3
+}

@@ -1,0 +1,6 @@
+{
+  "msg": "deferred by plan priority",
+  "code": "plan-priority",
+  "retry_after_s": 1,
+  "help": "https://tailhex.com/docs/errors/#503-plan-priority"
+}

@@ -1,0 +1,31 @@
+{
+  "ac": [
+    {
+      "hex": "a8b7c6",
+      "type": "adsb_icao",
+      "r": "N123TH",
+      "t": "C172",
+      "flight": "N123TH",
+      "desc": "CESSNA 172S",
+      "year": "2004",
+      "ownOp": "EXAMPLE FLIGHT SCHOOL LLC",
+      "alt_baro": 3500,
+      "baro_rate": 512,
+      "gs": 98.1,
+      "track": 45.0,
+      "squawk": "1200",
+      "lat": 33.95,
+      "lon": -118.35,
+      "seen": 0.4,
+      "seen_pos": 0.6,
+      "nav_qnh": 1013.6,
+      "dst": 3.2,
+      "dir": 80.0
+    }
+  ],
+  "msg": "No error",
+  "now": 1797117770004,
+  "total": 1,
+  "ctime": 1797117770004,
+  "ptime": 2
+}

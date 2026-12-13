@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tailhex"
+dynamic = ["version"]
+description = "Python client and command line for the Tailhex API: live aircraft positions (ADS-B Exchange v2-compatible) with FAA registry data."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tailhex", email = "support@tailhex.com" }]
+maintainers = [{ name = "Tailhex", email = "support@tailhex.com" }]
+keywords = [
+  "ads-b",
+  "adsb",
+  "adsbexchange",
+  "aircraft",
+  "aircraft tracking",
+  "aviation",
+  "faa registry",
+  "n-number",
+  "flight tracking",
+  "mode-s",
+  "squawk",
+  "api client",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Scientific/Engineering :: GIS",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.scripts]
+tailhex = "tailhex.cli:run"
+
+[project.urls]
+Homepage = "https://tailhex.com"
+Documentation = "https://tailhex.com/docs/"
+"API reference" = "https://tailhex.com/docs/reference/"
+Pricing = "https://tailhex.com/pricing/"
+Source = "https://github.com/tailhex/tailhex-python"
+Issues = "https://github.com/tailhex/tailhex-python/issues"
+Changelog = "https://github.com/tailhex/tailhex-python/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/tailhex/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tailhex"]
+core-metadata-version = "2.4"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
+core-metadata-version = "2.4"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.mypy]
+strict = true
+files = ["src"]

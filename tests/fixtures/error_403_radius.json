@@ -1,0 +1,6 @@
+{
+  "msg": "radius above your plan",
+  "max_radius_nm": 250,
+  "plans": "https://tailhex.com/api/#plans",
+  "help": "https://tailhex.com/docs/errors/#403-radius"
+}

@@ -1,0 +1,39 @@
+{
+  "hex": "a33eb5",
+  "type": "adsb_icao",
+  "r": "N308TB",
+  "t": "B38M",
+  "flight": "AAL2557",
+  "desc": "BOEING 737-8",
+  "year": "2023",
+  "alt_baro": 2850,
+  "gs": 263.9,
+  "track": 117.54,
+  "lat": 40.546449,
+  "lon": -73.767764,
+  "seen_pos": 0.533,
+  "seen": 0.3,
+  "ac": [
+    {
+      "hex": "a33eb5",
+      "type": "adsb_icao",
+      "r": "N308TB",
+      "t": "B38M",
+      "flight": "AAL2557",
+      "desc": "BOEING 737-8",
+      "year": "2023",
+      "alt_baro": 2850,
+      "gs": 263.9,
+      "track": 117.54,
+      "lat": 40.546449,
+      "lon": -73.767764,
+      "seen_pos": 0.533,
+      "seen": 0.3
+    }
+  ],
+  "msg": "No error",
+  "now": 1797117750002,
+  "total": 1,
+  "ctime": 1797117750002,
+  "ptime": 1
+}

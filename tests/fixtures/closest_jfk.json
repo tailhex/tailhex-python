@@ -1,0 +1,27 @@
+{
+  "ac": [
+    {
+      "hex": "add376",
+      "type": "other",
+      "r": "N990JL",
+      "t": "A321",
+      "flight": "JBU182",
+      "desc": "AIRBUS A321-231",
+      "year": "2017",
+      "alt_baro": 0,
+      "gs": 134,
+      "track": 211,
+      "lat": 40.6495,
+      "lon": -73.751527,
+      "seen_pos": 33.001,
+      "seen": 33,
+      "dst": 1.415,
+      "dir": 66.2
+    }
+  ],
+  "msg": "No error",
+  "now": 1797117744001,
+  "total": 1,
+  "ctime": 1797117744001,
+  "ptime": 1
+}

@@ -1,0 +1,5 @@
+{
+  "msg": "rate limit exceeded for this API key",
+  "limit_per_min": 20,
+  "help": "https://tailhex.com/docs/errors/#429"
+}

@@ -1,0 +1,4 @@
+{
+  "msg": "missing or invalid API key (send it in api-auth, X-RapidAPI-Key or X-Api-Key)",
+  "help": "https://tailhex.com/docs/errors?utm_source=api&utm_campaign=error_key#401"
+}

@@ -1,0 +1,7 @@
+{
+  "msg": "this route needs the LADD/PIA add-on, available on the Crew and Operator plans",
+  "code": "addon-required",
+  "addon": "ladd_pia",
+  "plans": "https://tailhex.com/api/#plans",
+  "help": "https://tailhex.com/docs/errors/#403-addon"
+}

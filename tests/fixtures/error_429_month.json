@@ -1,0 +1,6 @@
+{
+  "msg": "monthly quota used up for this API key",
+  "quota_month": 200000,
+  "resets": "2027-01-01",
+  "help": "https://tailhex.com/docs/errors/#429"
+}
