@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -257,7 +258,7 @@ def test_help_and_version(api: FakeApi, capsys: pytest.CaptureFixture[str]) -> N
     assert rc == 0 and "near" in out and "40.6413 -73.7781" in out and "Exit codes" in out
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["--version"])
-    assert capsys.readouterr().out.strip() == f"tailhex {tailhex.__version__}"
+    assert capsys.readouterr().out.strip() == f"tailhex-python {tailhex.__version__} (Tailhex API client)"
 
 
 # -------------------------------------------------------------- account
@@ -387,7 +388,7 @@ def test_usage(api: FakeApi) -> None:
     assert json.loads(out)["used_percent"] == 95.0
 
 
-def test_python_dash_m(api: FakeApi) -> None:
+def test_python_dash_m_in_process(api: FakeApi, capsys: pytest.CaptureFixture[str]) -> None:
     import runpy
 
     argv = sys.argv
@@ -398,3 +399,38 @@ def test_python_dash_m(api: FakeApi) -> None:
     finally:
         sys.argv = argv
     assert done.value.code == 0
+    assert capsys.readouterr().out.strip() == cli.VERSION_TEXT
+
+
+def test_importing_main_does_not_run_the_cli() -> None:
+    import importlib
+
+    importlib.import_module("tailhex.__main__")  # no SystemExit: the guard holds
+
+
+def _python_m(api: FakeApi, *argv: str) -> "subprocess.CompletedProcess[str]":
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TAILHEX_")}
+    env.update({"TAILHEX_BASE_URL": api.url, "TAILHEX_API_KEY": KEY, "PYTHONIOENCODING": "utf-8"})
+    return subprocess.run([sys.executable, "-m", "tailhex", *argv], capture_output=True, text=True,
+                          env=env, timeout=60)
+
+
+def test_python_dash_m_runs_the_same_cli(api: FakeApi) -> None:
+    api.add("/mil", reply(name="mil"))
+    done = _python_m(api, "mil", "--json")
+    assert done.returncode == 0 and done.stderr == ""
+    assert json.loads(done.stdout) == fixture("mil")
+    assert api.last["headers"]["user-agent"].startswith(f"tailhex-cli/{tailhex.__version__} ")
+
+    code, out, err, _ = run(api, "mil", "--json")
+    assert (code, out, err) == (done.returncode, done.stdout, done.stderr)
+
+    version = _python_m(api, "--version")
+    assert version.returncode == 0 and version.stdout.strip() == cli.VERSION_TEXT
+
+    wrong = _python_m(api, "hex", "xyz")
+    assert wrong.returncode == cli.EXIT_USAGE and "6 hex characters" in wrong.stderr
+
+    api.add("/ladd", reply(403, name="error_403_addon"))
+    refused = _python_m(api, "ladd")
+    assert refused.returncode == cli.EXIT_PLAN and "LADD/PIA add-on" in refused.stderr

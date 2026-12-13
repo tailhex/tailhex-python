@@ -12,6 +12,8 @@ pip install tailhex
 
 Or run the command without installing it: `pipx run tailhex ...` or `uvx tailhex ...`.
 
+`tailhex --version` prints `tailhex-python 0.1.0 (Tailhex API client)`. If it prints something else, or an error, another program named `tailhex` comes first in your `PATH`: an unrelated tool named tailhex exists in some Linux distributions. Run this package as `python -m tailhex ...` (the same command, every option and exit code included), or install it with `pipx install tailhex` and call it by its full path (`~/.local/bin/tailhex` by default).
+
 ## Quickstart (60 seconds)
 
 1. Request a Free key at [tailhex.com/api/#key](https://tailhex.com/api/#key). It takes an email address; the key (it starts with `th_`) is created when you open the emailed link.

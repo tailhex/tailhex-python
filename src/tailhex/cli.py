@@ -51,6 +51,8 @@ ACCOUNT_URL = "https://tailhex.com/account/"
 PLANS_URL = "https://tailhex.com/pricing/"
 DOCS_URL = "https://tailhex.com/docs/"
 CLI_AGENT = f"tailhex-cli/{__version__}"
+#: What ``tailhex --version`` prints: unmistakable even where another program is called tailhex.
+VERSION_TEXT = f"tailhex-python {__version__} (Tailhex API client)"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -1099,7 +1101,7 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Live aircraft positions from the Tailhex API (ADS-B Exchange v2-compatible, "
                             "with FAA registry data for US-registered aircraft).",
                 epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", action="version", version=f"tailhex {__version__}")
+    p.add_argument("--version", action="version", version=VERSION_TEXT)
     sub = p.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
 
     def add(name: str, func: Callable[[Ctx, argparse.Namespace], int], text: str,
